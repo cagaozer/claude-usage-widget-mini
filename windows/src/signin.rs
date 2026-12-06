@@ -74,6 +74,19 @@ fn err(e: impl std::fmt::Debug) -> SignInError {
     SignInError::Failed(format!("{e:?}"))
 }
 
+/// Error from waiting on a WebView2 async call. Its message pump
+/// (`webview2_com::wait_with_pump`) returns `TaskCanceled` when it receives WM_QUIT
+/// and does not post it again. Without re-posting it here the main loop never sees it:
+/// the process lives on with no window, holding the single-instance lock, so the widget
+/// is gone and relaunching it does nothing.
+fn async_err(e: webview2_com::Error) -> SignInError {
+    if matches!(e, webview2_com::Error::TaskCanceled) {
+        unsafe { PostQuitMessage(0) };
+        return SignInError::Cancelled;
+    }
+    err(e)
+}
+
 pub fn runtime_available() -> bool {
     let mut version = PWSTR::null();
     let ok = unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut version) }.is_ok();
@@ -134,7 +147,7 @@ fn run(hwnd: HWND, st: &Rc<RefCell<State>>) -> Result<Session, SignInError> {
                 Ok(())
             }),
         )
-        .map_err(err)?;
+        .map_err(async_err)?;
         rx.recv().map_err(err)?.ok_or_else(|| err("no environment"))?
     };
 
@@ -152,7 +165,7 @@ fn run(hwnd: HWND, st: &Rc<RefCell<State>>) -> Result<Session, SignInError> {
                 Ok(())
             }),
         )
-        .map_err(err)?;
+        .map_err(async_err)?;
         rx.recv().map_err(err)?.ok_or_else(|| err("no controller"))?
     };
     drop(env);

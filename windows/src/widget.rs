@@ -8,7 +8,7 @@ use crate::dpapi_store::DpapiStore;
 use crate::gdi::{rgb, Brush, Font, MemDc, Selected};
 use crate::paths::app_dir;
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use usage_core::controller::{Controller, Effect};
 use usage_core::fetcher::Event;
 use usage_core::geometry::{clamp_to_work_areas, default_position, Rect};
@@ -25,10 +25,27 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// A message number unique to `name`, system-wide. The widget's own messages use these,
+/// not `WM_APP + n`: other programs can post or broadcast `WM_APP + n` with their own
+/// lParam, and treating that as our boxed event would free a garbage pointer and crash.
+fn registered(name: PCWSTR, fallback: u32) -> u32 {
+    match unsafe { RegisterWindowMessageW(name) } {
+        0 => fallback, // registration failed (out of atoms); never seen in practice
+        id => id,
+    }
+}
+
 /// Posted by the fetch thread; lParam is a `Box<(u64, Event)>` (generation, event).
-pub const WM_APP_EVENT: u32 = WM_APP + 1;
+fn wm_event() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    *ID.get_or_init(|| registered(w!("ClaudeUsageWidget.FetchEvent"), WM_APP + 1))
+}
+
 /// Posted to open the sign-in window once the message loop is running.
-const WM_APP_SIGNIN: u32 = WM_APP + 2;
+fn wm_signin() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    *ID.get_or_init(|| registered(w!("ClaudeUsageWidget.SignIn"), WM_APP + 2))
+}
 /// Repaints once a minute so the countdowns stay current between fetches.
 const TIMER_COUNTDOWN: usize = 1;
 /// Checks once a second that no other window has pushed the widget out of the
@@ -105,6 +122,24 @@ impl App {
         let alpha = (pct as u32 * 255 / 100) as u8;
         unsafe {
             let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), alpha, LWA_ALPHA);
+        }
+    }
+
+    /// After a display change, move the widget fully onto a monitor if it isn't. The
+    /// saved position is kept, so the widget goes back there at the next start if that
+    /// monitor returns.
+    fn keep_on_screen(&self) {
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(self.hwnd, &mut rc);
+        }
+        let size = (rc.right - rc.left, rc.bottom - rc.top);
+        let (areas, primary) = work_areas();
+        let (x, y) = clamp_to_work_areas((rc.left, rc.top), size, &areas, primary);
+        if (x, y) != (rc.left, rc.top) {
+            unsafe {
+                let _ = SetWindowPos(self.hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
         }
     }
 
@@ -299,7 +334,7 @@ fn draw_text(dc: HDC, s: &str, mut rc: RECT, fmt: DRAW_TEXT_FORMAT) {
 /// if the post fails (window gone), the box is reclaimed and dropped here.
 fn post_event(hwnd: isize, gen: u64, ev: Event) {
     let raw = Box::into_raw(Box::new((gen, ev)));
-    let ok = unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(raw as isize)) };
+    let ok = unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), wm_event(), WPARAM(0), LPARAM(raw as isize)) };
     if ok.is_err() {
         drop(unsafe { Box::from_raw(raw) });
     }
@@ -309,7 +344,7 @@ fn post_event(hwnd: isize, gen: u64, ev: Event) {
 fn drain_events(hwnd: HWND) {
     let mut msg = MSG::default();
     unsafe {
-        while PeekMessageW(&mut msg, Some(hwnd), WM_APP_EVENT, WM_APP_EVENT, PM_REMOVE).as_bool() {
+        while PeekMessageW(&mut msg, Some(hwnd), wm_event(), wm_event(), PM_REMOVE).as_bool() {
             drop(Box::from_raw(msg.lParam.0 as *mut (u64, Event)));
         }
     }
@@ -353,7 +388,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     unsafe {
         let Some(a) = app(hwnd) else { return DefWindowProcW(hwnd, msg, wp, lp) };
         match msg {
-            WM_APP_EVENT => {
+            m if m == wm_event() => {
                 let (gen, ev) = *Box::from_raw(lp.0 as *mut (u64, Event));
                 let fx = a.ctl.handle_posted(gen, ev);
                 a.run_effects(fx);
@@ -390,7 +425,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 }
                 LRESULT(0)
             }
-            WM_APP_SIGNIN => {
+            m if m == wm_signin() => {
                 begin_sign_in(hwnd);
                 LRESULT(0)
             }
@@ -432,8 +467,23 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 );
                 LRESULT(0)
             }
+            // The widget never activates itself, but opening its menu (TrackPopupMenu needs
+            // SetForegroundWindow) or closing the sign-in window leaves it the foreground
+            // window with no visible sign of it. Ignore Alt+F4 so a keystroke meant for
+            // another app can't quit it; the close button and the Quit item still do.
+            WM_SYSCOMMAND if (wp.0 & 0xFFF0) as u32 == SC_CLOSE => LRESULT(0),
             WM_CLOSE => {
                 quit(hwnd);
+                LRESULT(0)
+            }
+            // Monitors were added, removed or rearranged (docking, sleep/wake, remote
+            // desktop), or the taskbar moved: don't stay stranded where no screen is.
+            WM_DISPLAYCHANGE => {
+                a.keep_on_screen();
+                LRESULT(0)
+            }
+            WM_SETTINGCHANGE if wp.0 as u32 == SPI_SETWORKAREA.0 => {
+                a.keep_on_screen();
                 LRESULT(0)
             }
             WM_ENDSESSION => {
@@ -454,23 +504,68 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     }
 }
 
-pub fn run(settings: Settings, start: StartMode, sign_in: SignIn) -> ExitCode {
+const CLASS: PCWSTR = w!("ClaudeUsageWidget");
+
+/// Register the widget's window class. Succeeds if it is already registered (tests
+/// create several widgets in one process).
+fn register_class(instance: HINSTANCE) -> bool {
     unsafe {
-        let Ok(module) = GetModuleHandleW(None) else { return ExitCode::FAILURE };
-        let instance: HINSTANCE = module.into();
-        let class = w!("ClaudeUsageWidget");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: instance,
-            lpszClassName: class,
+            lpszClassName: CLASS,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             hIcon: LoadIconW(Some(instance), PCWSTR(1 as _)).unwrap_or_default(),
             ..Default::default()
         };
-        if RegisterClassW(&wc) == 0 {
+        RegisterClassW(&wc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS
+    }
+}
+
+pub fn run(settings: Settings, start: StartMode, sign_in: SignIn) -> ExitCode {
+    unsafe {
+        let Ok(module) = GetModuleHandleW(None) else { return ExitCode::FAILURE };
+        let instance: HINSTANCE = module.into();
+        if !register_class(instance) {
             return ExitCode::FAILURE;
         }
+        let Some(hwnd) = create_widget(instance, settings, app_dir(), sign_in) else {
+            return ExitCode::FAILURE;
+        };
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let Some(a) = app(hwnd) else { return ExitCode::FAILURE };
 
+        let fx = match start {
+            StartMode::Session(s) => a.ctl.start_with_session(s),
+            StartMode::NeedSignIn => {
+                // Open sign-in once the message loop is running.
+                let _ = PostMessageW(Some(hwnd), wm_signin(), WPARAM(0), LPARAM(0));
+                a.ctl.set_state(AppState::SignedOut)
+            }
+            #[cfg(debug_assertions)]
+            StartMode::Demo => {
+                let mut fx = a.ctl.set_state(AppState::Loading);
+                fx.extend(a.ctl.start(Box::new(usage_core::demo::DemoSource::default()), None));
+                fx
+            }
+        };
+        a.run_effects(fx);
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        let _ = UnregisterClassW(CLASS, Some(instance));
+        ExitCode::SUCCESS
+    }
+}
+
+/// Create the widget window (not yet shown) with its `App`, positioned on a visible
+/// monitor, with its timers running. `dir` holds settings.json and the session file.
+fn create_widget(instance: HINSTANCE, settings: Settings, dir: std::path::PathBuf, sign_in: SignIn) -> Option<HWND> {
+    unsafe {
+        let class = CLASS;
         // Layered (for opacity), topmost, no taskbar button, never takes focus.
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -486,15 +581,15 @@ pub fn run(settings: Settings, start: StartMode, sign_in: SignIn) -> ExitCode {
             Some(instance),
             None,
         ) else {
-            return ExitCode::FAILURE;
+            return None;
         };
 
         // The controller is created after the window exists: its sink posts to it.
         let raw_hwnd = hwnd.0 as isize;
         let ctl = Controller::new(
-            app_dir(),
+            dir.clone(),
             settings,
-            Box::new(DpapiStore { dir: app_dir() }),
+            Box::new(DpapiStore { dir }),
             Arc::new(move |gen, ev| post_event(raw_hwnd, gen, ev)),
         );
         let dpi = GetDpiForWindow(hwnd).max(96);
@@ -523,37 +618,10 @@ pub fn run(settings: Settings, start: StartMode, sign_in: SignIn) -> ExitCode {
             None => default_position(size, primary),
         };
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, size.0, size.1, SWP_NOACTIVATE);
-        let raw = Box::into_raw(a);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw as isize);
-        let a = &mut *raw;
-
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(a) as isize);
         SetTimer(Some(hwnd), TIMER_COUNTDOWN, 60_000, None);
         SetTimer(Some(hwnd), TIMER_TOPMOST, 1_000, None);
-
-        let fx = match start {
-            StartMode::Session(s) => a.ctl.start_with_session(s),
-            StartMode::NeedSignIn => {
-                // Open sign-in once the message loop is running.
-                let _ = PostMessageW(Some(hwnd), WM_APP_SIGNIN, WPARAM(0), LPARAM(0));
-                a.ctl.set_state(AppState::SignedOut)
-            }
-            #[cfg(debug_assertions)]
-            StartMode::Demo => {
-                let mut fx = a.ctl.set_state(AppState::Loading);
-                fx.extend(a.ctl.start(Box::new(usage_core::demo::DemoSource::default()), None));
-                fx
-            }
-        };
-        a.run_effects(fx);
-
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-        let _ = UnregisterClassW(class, Some(instance));
-        ExitCode::SUCCESS
+        Some(hwnd)
     }
 }
 
@@ -573,6 +641,111 @@ mod tests {
             ReleaseDC(None, dc);
             size.cx
         }
+    }
+
+    /// A real widget window, never shown, whose settings live in a temp folder instead of
+    /// %APPDATA%. Destroyed on drop if the test didn't already close it.
+    struct TestWidget {
+        hwnd: HWND,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Drop for TestWidget {
+        fn drop(&mut self) {
+            unsafe {
+                if IsWindow(Some(self.hwnd)).as_bool() {
+                    let _ = DestroyWindow(self.hwnd);
+                }
+            }
+        }
+    }
+
+    fn test_widget() -> TestWidget {
+        fn no_sign_in(_: HWND) -> Option<Session> {
+            None
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let instance: HINSTANCE = unsafe { GetModuleHandleW(None) }.unwrap().into();
+        assert!(register_class(instance));
+        let hwnd = create_widget(instance, Settings::default(), dir.path().to_path_buf(), no_sign_in).unwrap();
+        TestWidget { hwnd, _dir: dir }
+    }
+
+    /// Dispatch everything queued for this thread's windows.
+    fn pump() {
+        let mut msg = MSG::default();
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+
+    fn alive(hwnd: HWND) -> bool {
+        unsafe { IsWindow(Some(hwnd)).as_bool() }
+    }
+
+    #[test]
+    fn alt_f4_does_not_close_the_widget() {
+        // Opening the menu makes the widget the foreground window (TrackPopupMenu needs
+        // it), so a later Alt+F4 meant for another app lands here as SC_CLOSE.
+        let w = test_widget();
+        unsafe {
+            SendMessageW(w.hwnd, WM_SYSCOMMAND, Some(WPARAM(SC_CLOSE as usize)), Some(LPARAM(0)));
+        }
+        pump();
+        assert!(alive(w.hwnd), "Alt+F4 quit the widget");
+    }
+
+    #[test]
+    fn close_button_and_quit_still_close_the_widget() {
+        let w = test_widget();
+        unsafe {
+            SendMessageW(w.hwnd, WM_CLOSE, None, None);
+        }
+        assert!(!alive(w.hwnd));
+    }
+
+    #[test]
+    fn display_change_brings_an_off_screen_widget_back() {
+        // E.g. the monitor it was on was unplugged, or a dock/RDP session changed layout.
+        let w = test_widget();
+        unsafe {
+            SetWindowPos(w.hwnd, None, 50_000, 50_000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE).unwrap();
+            SendMessageW(w.hwnd, WM_DISPLAYCHANGE, None, None);
+        }
+        let mut rc = RECT::default();
+        unsafe { GetWindowRect(w.hwnd, &mut rc).unwrap() };
+        let (areas, _) = work_areas();
+        let inside =
+            areas.iter().any(|a| rc.left >= a.left && rc.top >= a.top && rc.right <= a.right && rc.bottom <= a.bottom);
+        assert!(inside, "widget left off-screen at {rc:?}; work areas {areas:?}");
+    }
+
+    #[test]
+    fn another_programs_wm_app_message_is_ignored() {
+        // WM_APP+n is per-application; other programs may post or broadcast it with
+        // their own lParam. Treating that as our boxed event pointer crashes.
+        let w = test_widget();
+        unsafe {
+            SendMessageW(w.hwnd, WM_APP + 1, Some(WPARAM(0)), Some(LPARAM(0)));
+            SendMessageW(w.hwnd, WM_APP + 1, Some(WPARAM(0)), Some(LPARAM(0x1234_5678)));
+        }
+        assert!(alive(w.hwnd));
+    }
+
+    #[test]
+    fn fetch_events_are_still_delivered() {
+        use usage_core::usage::{Limits, UsageState, Window};
+        let w = test_widget();
+        let gen = unsafe { app(w.hwnd) }.unwrap().ctl.gen();
+        let win = Window { utilization: 42.0, resets_at: None };
+        let limits = Limits { session: win.clone(), weekly: win, extra: vec![] };
+        post_event(w.hwnd.0 as isize, gen, Event::Usage(UsageState::Limits(limits)));
+        pump();
+        let state = &unsafe { app(w.hwnd) }.unwrap().ctl.state;
+        assert!(matches!(state, AppState::Data { stale: false, .. }), "got {state:?}");
     }
 
     #[test]

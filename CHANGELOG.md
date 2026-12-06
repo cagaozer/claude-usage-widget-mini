@@ -4,6 +4,25 @@ All notable changes to Claude Usage Widget are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **Windows: more ways the widget could vanish.**
+  - **Alt+F4 no longer quits it.** After you opened its menu, the widget stayed the
+    active window without showing it, so an Alt+F4 meant for another app closed it
+    instead. The close button and the Quit menu item still work.
+  - **Monitor changes no longer strand it off-screen.** Unplugging or undocking a
+    monitor, waking from sleep, remote desktop or moving the taskbar could leave it
+    where no screen is. It now moves back onto a monitor. Its saved position is kept,
+    so it returns there at the next start if that monitor is back.
+  - **Another program can no longer crash it.** Its internal window messages used a
+    shared message range that other programs also use, and a stray message from one
+    of them crashed the widget. It now uses private, system-registered messages.
+  - **Quitting during sign-in can no longer leave it half-running.** Closing it while
+    the sign-in window was still starting could leave the process running with no
+    window. Starting the widget again then did nothing.
+
 ## [0.1.1] - 2026-11-21
 
 ### Fixed
