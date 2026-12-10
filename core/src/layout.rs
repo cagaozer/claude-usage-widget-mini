@@ -93,20 +93,6 @@ impl Palette {
     }
 }
 
-// Kept until every face uses `Palette`: the dark colours under their old names.
-pub const BG: Rgb = DARK.bg;
-pub const TEXT: Rgb = DARK.text;
-pub const DIM: Rgb = DARK.dim;
-pub const TRACK: Rgb = DARK.track;
-pub const GREEN: Rgb = DARK.green;
-pub const AMBER: Rgb = DARK.amber;
-pub const RED: Rgb = DARK.red;
-
-/// Kept until every face uses `Palette`: `DARK.level(l, stale)`.
-pub fn level_color(l: Level, stale: bool) -> Rgb {
-    DARK.level(l, stale)
-}
-
 /// Height of the widget for what it currently shows. Messages get two rows of room
 /// so longer ones can wrap.
 pub fn content_height(v: &ViewModel) -> i32 {
@@ -141,10 +127,10 @@ mod tests {
 
     #[test]
     fn stale_rows_use_dim() {
-        assert_eq!(level_color(Level::Red, true), DIM);
-        assert_eq!(level_color(Level::Amber, false), AMBER);
-        assert_eq!(level_color(Level::Green, false), GREEN);
-        assert_eq!(level_color(Level::Red, false), RED);
+        assert_eq!(DARK.level(Level::Red, true), DARK.dim);
+        assert_eq!(DARK.level(Level::Amber, false), DARK.amber);
+        assert_eq!(DARK.level(Level::Green, false), DARK.green);
+        assert_eq!(DARK.level(Level::Red, false), DARK.red);
     }
 
     fn luminance(c: Rgb) -> f64 {
@@ -176,7 +162,6 @@ mod tests {
         assert_eq!(DARK.green, (0x5C, 0xB8, 0x5C));
         assert_eq!(DARK.accent, (0xD9, 0x77, 0x57));
         assert_eq!(LIGHT.accent, DARK.accent);
-        assert_eq!((BG, TEXT, DIM, TRACK, GREEN, AMBER, RED), (DARK.bg, DARK.text, DARK.dim, DARK.track, DARK.green, DARK.amber, DARK.red));
     }
 
     #[test]

@@ -230,7 +230,7 @@ mod tests {
     use super::*;
     use ratatui::{backend::TestBackend, buffer::Buffer, style::Color, Terminal};
     use usage_core::format::Level;
-    use usage_core::layout::{BG, DIM, LIGHT, RED, TEXT};
+    use usage_core::layout::{DARK, LIGHT};
     use usage_core::view::{Row, Status, ViewModel, MSG_OFFLINE, MSG_SIGNED_OUT};
 
     const U: Glyphs = Glyphs { unicode: true, colors: ColorMode::True, pal: &DARK };
@@ -308,12 +308,12 @@ mod tests {
         let v = data(false, 92.0);
         let b = render(&v, U, BOX_W, box_height(&v));
         let c = (0..BOX_W).find(|&x| b[(x, 1)].symbol() == "█").unwrap();
-        assert_eq!(b[(c, 1)].fg, Color::Rgb(RED.0, RED.1, RED.2));
+        assert_eq!(b[(c, 1)].fg, Color::Rgb(DARK.red.0, DARK.red.1, DARK.red.2));
 
         let v = data(true, 39.0);
         let b = render(&v, U, BOX_W, box_height(&v));
         let c = (0..BOX_W).find(|&x| b[(x, 1)].symbol() == "█").unwrap();
-        assert_eq!(b[(c, 1)].fg, Color::Rgb(DIM.0, DIM.1, DIM.2));
+        assert_eq!(b[(c, 1)].fg, Color::Rgb(DARK.dim.0, DARK.dim.1, DARK.dim.2));
         assert!(text(&b).contains("Offline — retrying"));
         assert_eq!(box_height(&v), 5);
     }
@@ -416,7 +416,7 @@ mod tests {
         let v = data(false, 39.0);
         for (mode, bg) in [
             (ColorMode::True, Color::Rgb(0x1F, 0x1F, 0x1E)),
-            (ColorMode::Indexed, ColorMode::Indexed.map(BG)),
+            (ColorMode::Indexed, ColorMode::Indexed.map(DARK.bg)),
             (ColorMode::Basic, Color::Black),
         ] {
             let g = Glyphs { unicode: true, colors: mode, pal: &DARK };
@@ -427,7 +427,7 @@ mod tests {
                 }
             }
             // Text and bars use the mapped colours too.
-            assert_eq!(b[(2, 1)].fg, mode.map(TEXT));
+            assert_eq!(b[(2, 1)].fg, mode.map(DARK.text));
         }
     }
 
@@ -449,7 +449,7 @@ mod tests {
         let c = (0..BOX_W).find(|&x| b[(x, 1)].symbol() == "S").unwrap();
         assert_eq!(b[(c, 1)].fg, Color::Rgb(DARK.text.0, DARK.text.1, DARK.text.2));
         // Without attention the border is the dim colour.
-        assert_eq!(render(&v, U, BOX_W, 4)[(0, 1)].fg, Color::Rgb(DIM.0, DIM.1, DIM.2));
+        assert_eq!(render(&v, U, BOX_W, 4)[(0, 1)].fg, Color::Rgb(DARK.dim.0, DARK.dim.1, DARK.dim.2));
     }
 
     #[test]

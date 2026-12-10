@@ -107,7 +107,7 @@ fn nearest_basic(r: u8, g: u8, b: u8) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use usage_core::layout::{AMBER, BG, DIM, GREEN, LIGHT, RED, TEXT};
+    use usage_core::layout::{DARK, LIGHT};
 
     #[test]
     fn mode_from_the_environment() {
@@ -124,18 +124,18 @@ mod tests {
 
     #[test]
     fn true_colour_is_exact() {
-        assert_eq!(ColorMode::True.map(GREEN), Color::Rgb(0x5C, 0xB8, 0x5C));
+        assert_eq!(ColorMode::True.map(DARK.green), Color::Rgb(0x5C, 0xB8, 0x5C));
     }
 
     #[test]
     fn basic_colours_keep_the_meaning() {
         let m = |c| ColorMode::Basic.map(c);
-        assert_eq!(m(GREEN), Color::Green);
-        assert_eq!(m(AMBER), Color::Yellow);
-        assert_eq!(m(RED), Color::Red);
-        assert_eq!(m(BG), Color::Black);
-        assert_eq!(m(TEXT), Color::White);
-        assert_eq!(m(DIM), Color::DarkGray);
+        assert_eq!(m(DARK.green), Color::Green);
+        assert_eq!(m(DARK.amber), Color::Yellow);
+        assert_eq!(m(DARK.red), Color::Red);
+        assert_eq!(m(DARK.bg), Color::Black);
+        assert_eq!(m(DARK.text), Color::White);
+        assert_eq!(m(DARK.dim), Color::DarkGray);
     }
 
     #[test]
@@ -147,15 +147,15 @@ mod tests {
         assert_eq!(ColorMode::Indexed.map((8, 8, 8)), Color::Indexed(232));
         assert_eq!(ColorMode::Indexed.map((238, 238, 238)), Color::Indexed(255));
         // The palette stays distinct from each other.
-        let all = [m(GREEN), m(AMBER), m(RED), m(BG), m(TEXT), m(DIM)];
+        let all = [m(DARK.green), m(DARK.amber), m(DARK.red), m(DARK.bg), m(DARK.text), m(DARK.dim)];
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {
                 assert_ne!(a, b);
             }
         }
-        // BG is a dark grey-ramp entry, TEXT a light one.
-        assert!(matches!(m(BG), Color::Indexed(n) if (232..240).contains(&n)));
-        assert!(matches!(m(TEXT), Color::Indexed(n) if n >= 252));
+        // DARK.bg is a dark grey-ramp entry, DARK.text a light one.
+        assert!(matches!(m(DARK.bg), Color::Indexed(n) if (232..240).contains(&n)));
+        assert!(matches!(m(DARK.text), Color::Indexed(n) if n >= 252));
     }
 
     #[test]
