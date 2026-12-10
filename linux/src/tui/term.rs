@@ -51,17 +51,34 @@ pub fn restore() {
 
 /// Restore the terminal before the previous panic hook prints, so the message lands on
 /// the normal screen in cooked mode instead of being swallowed or garbled.
+/// Only the thread that owns the terminal gives it back: a panic on a worker thread
+/// (the fetcher) must not drop the alternate screen while the loop keeps drawing.
 pub fn install_panic_hook() {
+    let owner = std::thread::current().id();
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        restore();
+        if should_restore(owner, std::thread::current().id()) {
+            restore();
+        }
         previous(info);
     }));
+}
+
+fn should_restore(owner: std::thread::ThreadId, panicking: std::thread::ThreadId) -> bool {
+    owner == panicking
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_owning_thread_restores() {
+        let me = std::thread::current().id();
+        assert!(should_restore(me, me));
+        let other = std::thread::spawn(|| std::thread::current().id()).join().unwrap();
+        assert!(!should_restore(me, other));
+    }
 
     #[test]
     fn restore_is_idempotent() {

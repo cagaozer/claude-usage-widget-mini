@@ -38,6 +38,28 @@ pub fn nudge(spot: Spot, dx: i16, dy: i16, term: (u16, u16), size: (u16, u16)) -
     clamp_spot(Spot { x, y }, term, size)
 }
 
+/// The spot as it is stored: per axis the nearer edge plus the gap to it. A value `>= 0`
+/// is the gap from the left/top edge; `-1 - gap` is the gap from the right/bottom edge.
+/// So a box saved hugging the right edge still hugs it in a wider terminal.
+pub fn to_stored(spot: Spot, term: (u16, u16), size: (u16, u16)) -> (i32, i32) {
+    let axis = |pos: u16, term: u16, size: u16| {
+        let near = pos as i32;
+        let far = (term as i32 - size as i32 - pos as i32).max(0);
+        if near <= far { near } else { -1 - far }
+    };
+    (axis(spot.x, term.0, size.0), axis(spot.y, term.1, size.1))
+}
+
+/// Inverse of `to_stored` for the current terminal and box size (clamped inside it).
+pub fn from_stored(stored: (i32, i32), term: (u16, u16), size: (u16, u16)) -> Spot {
+    let axis = |v: i32, term: u16, size: u16| {
+        let room = (term as i32 - size as i32).max(0);
+        let pos = if v >= 0 { v } else { room - (-1 - v) };
+        pos.clamp(0, room) as u16
+    };
+    Spot { x: axis(stored.0, term.0, size.0), y: axis(stored.1, term.1, size.1) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,5 +98,26 @@ mod tests {
         let far = Spot { x: 76, y: 36 };
         assert_eq!(nudge(far, 9, 9, term, size), far);
         assert_eq!(nudge(far, i16::MAX, i16::MAX, term, size), far);
+    }
+
+    #[test]
+    fn stored_spot_keeps_its_edge_when_the_terminal_changes() {
+        let size = (44, 4);
+        // Two columns off the right edge and one row off the top of an 80x24 pane.
+        let stored = to_stored(Spot { x: 34, y: 1 }, (80, 24), size);
+        assert_eq!(stored, (-3, 1));
+        assert_eq!(from_stored(stored, (120, 40), size), Spot { x: 74, y: 1 });
+        // Bottom-left corner.
+        let stored = to_stored(Spot { x: 3, y: 19 }, (80, 24), size);
+        assert_eq!(from_stored(stored, (120, 40), size), Spot { x: 3, y: 35 });
+    }
+
+    #[test]
+    fn stored_spot_clamps_in_a_small_terminal() {
+        let size = (44, 4);
+        assert_eq!(from_stored((-3, -1), (30, 2), size), Spot { x: 0, y: 0 });
+        assert_eq!(from_stored((500, 500), (80, 24), size), Spot { x: 36, y: 20 });
+        assert_eq!(from_stored((-500, -500), (80, 24), size), Spot { x: 0, y: 0 });
+        assert_eq!(from_stored((1, 1), (0, 0), size), Spot { x: 0, y: 0 });
     }
 }

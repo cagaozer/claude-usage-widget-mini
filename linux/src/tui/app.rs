@@ -3,7 +3,7 @@
 //! `mpsc` channel fed by the core sink) and signals all turn into controller calls and a
 //! redraw. The terminal is handed back by `TerminalGuard` however the loop ends.
 
-use std::io;
+use std::io::{self, IsTerminal};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -17,12 +17,12 @@ use ratatui::{backend::CrosstermBackend, layout::Rect, Terminal};
 use usage_core::controller::{Controller, Sink};
 use usage_core::fetcher::Event;
 use usage_core::menu::{build_menu, Action};
-use usage_core::session::SessionStore;
+use usage_core::session::{Session, SessionStore};
 use usage_core::settings::Settings;
 use usage_core::view::AppState;
 
 use super::menu::ConsoleMenu;
-use super::place::{nudge, place, Spot};
+use super::place::{from_stored, nudge, place, to_stored, Spot};
 use super::render::{box_height, close_cell, draw, Glyphs, BOX_W};
 use super::term::{install_panic_hook, TerminalGuard};
 
@@ -58,6 +58,10 @@ struct App {
 }
 
 pub fn run(store: Box<dyn SessionStore>, opts: RunOpts) -> ExitCode {
+    if !io::stdout().is_terminal() {
+        eprintln!("claude-usage-widget: the console face needs a terminal (stdout is not one)");
+        return ExitCode::FAILURE;
+    }
     let Some(dir) = crate::paths::tui_dir() else {
         eprintln!("claude-usage-widget: cannot create the settings folder under ~/.config");
         return ExitCode::FAILURE;
@@ -80,23 +84,7 @@ pub fn run(store: Box<dyn SessionStore>, opts: RunOpts) -> ExitCode {
         }
     });
 
-    // Read the stored session before taking over the terminal (a keyring may want to ask
-    // something); demo mode never touches it.
-    let session = if opts.demo { None } else { store.load() };
-    let mut ctl = Controller::new(dir.clone(), Settings::load(&dir), store, sink);
-    match session {
-        Some(s) => {
-            ctl.start_with_session(s);
-        }
-        #[cfg(debug_assertions)]
-        None if opts.demo => {
-            ctl.set_state(AppState::Loading);
-            ctl.start(Box::new(usage_core::demo::DemoSource::default()), None);
-        }
-        None => {
-            ctl.set_state(AppState::SignedOut);
-        }
-    }
+    let ctl = start_controller(dir, store, sink, opts.demo);
 
     install_panic_hook();
     let guard = match TerminalGuard::enter() {
@@ -115,6 +103,44 @@ pub fn run(store: Box<dyn SessionStore>, opts: RunOpts) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Session store for demo mode: remembers nothing, so signing out of the demo can never
+/// reach the user's real session.
+struct DemoStore;
+
+impl SessionStore for DemoStore {
+    fn load(&self) -> Option<Session> {
+        None
+    }
+    fn save(&self, _: &Session) -> io::Result<()> {
+        Ok(())
+    }
+    fn clear(&self) {}
+}
+
+/// The controller, started the way the platform apps start: with the stored session if
+/// there is one, signed out otherwise. Reads the store before the terminal is taken over
+/// (a keyring may want to ask something). Demo mode (debug builds) swaps in `DemoStore`
+/// and never touches `store`.
+fn start_controller(dir: std::path::PathBuf, store: Box<dyn SessionStore>, sink: Sink, demo: bool) -> Controller {
+    let (store, session): (Box<dyn SessionStore>, _) =
+        if demo { (Box::new(DemoStore), None) } else { let s = store.load(); (store, s) };
+    let mut ctl = Controller::new(dir.clone(), Settings::load(&dir), store, sink);
+    match session {
+        Some(s) => {
+            ctl.start_with_session(s);
+        }
+        #[cfg(debug_assertions)]
+        None if demo => {
+            ctl.set_state(AppState::Loading);
+            ctl.start(Box::new(usage_core::demo::DemoSource::default()), None);
+        }
+        None => {
+            ctl.set_state(AppState::SignedOut);
+        }
+    }
+    ctl
 }
 
 fn after(secs: Option<f64>, start: Instant) -> Option<Instant> {
@@ -156,8 +182,7 @@ fn event_loop(ctl: Controller, rx: &mpsc::Receiver<(u64, Event)>, stop: &AtomicB
         if event::poll(TICK)? {
             // Take everything that is waiting, then draw once.
             loop {
-                app.on_terminal(event::read()?);
-                dirty = true;
+                dirty |= app.on_terminal(event::read()?);
                 if app.quit || !event::poll(Duration::ZERO)? {
                     break;
                 }
@@ -193,7 +218,7 @@ impl App {
         let view = self.ctl.view(now);
         self.term = (f.area().width, f.area().height);
         let size = (BOX_W.min(self.term.0), box_height(&view));
-        let rect = place(self.term, size, self.saved_spot());
+        let rect = place(self.term, size, self.saved_spot(size));
         self.box_rect = rect;
         draw(f, rect, &view, self.glyphs);
         self.menu_rect = Rect::default();
@@ -203,19 +228,31 @@ impl App {
         }
     }
 
-    fn saved_spot(&self) -> Option<Spot> {
-        self.ctl.settings.pos.map(|(x, y)| Spot { x: x.clamp(0, u16::MAX as i32) as u16, y: y.clamp(0, u16::MAX as i32) as u16 })
+    /// The remembered spot for the current terminal and box size.
+    fn saved_spot(&self, size: (u16, u16)) -> Option<Spot> {
+        self.ctl.settings.pos.map(|p| from_stored(p, self.term, size))
     }
 
-    fn set_spot(&mut self, s: Spot) {
-        self.ctl.settings.pos = Some((s.x as i32, s.y as i32));
+    /// Remember `s` as nearest corner + offset (see `place::to_stored`).
+    fn set_spot(&mut self, s: Spot, size: (u16, u16)) {
+        self.ctl.settings.pos = Some(to_stored(s, self.term, size));
     }
 
-    fn on_terminal(&mut self, ev: Term) {
+    /// The box is drawn at its own size, not stretched to fill a box-sized pane.
+    fn movable(&self) -> bool {
+        (self.box_rect.width, self.box_rect.height) == self.box_size(Utc::now())
+    }
+
+    /// Handle one terminal event; true if what is shown may have changed.
+    fn on_terminal(&mut self, ev: Term) -> bool {
         match ev {
-            Term::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k),
+            Term::Key(k) if k.kind != KeyEventKind::Release => {
+                self.on_key(k);
+                true
+            }
             Term::Mouse(m) => self.on_mouse(m),
-            _ => {} // resize: the redraw re-places the box
+            Term::Resize(..) => true, // the redraw re-places the box
+            _ => false,
         }
     }
 
@@ -273,52 +310,72 @@ impl App {
     fn begin_sign_in(&mut self) {}
 
     fn move_box(&mut self, (dx, dy): (i16, i16)) {
+        if !self.movable() {
+            return;
+        }
         let size = self.box_size(Utc::now());
         let r = self.box_rect;
         let spot = nudge(Spot { x: r.x, y: r.y }, dx, dy, self.term, size);
         if (spot.x, spot.y) != (r.x, r.y) {
-            self.set_spot(spot);
+            self.set_spot(spot, size);
             // Keys can arrive several to a redraw; the next one starts from here.
             self.box_rect = Rect::new(spot.x, spot.y, r.width, r.height);
             self.ctl.save_settings();
         }
     }
 
-    fn on_mouse(&mut self, m: MouseEvent) {
+    /// Handle a mouse event; true only if something visible changed (plain pointer motion
+    /// arrives constantly and must not cause redraws).
+    fn on_mouse(&mut self, m: MouseEvent) -> bool {
         let (x, y) = (m.column, m.row);
         if let Some(menu) = self.menu.as_mut() {
             if let MouseEventKind::Down(MouseButton::Left | MouseButton::Right) = m.kind {
                 match menu.line_at(self.menu_rect, x, y) {
                     Some(i) if menu.select(i) => self.choose(),
-                    Some(_) => {} // a header or a disabled line
+                    Some(_) => return false, // a header or a disabled line
                     None => self.menu = None,
                 }
+                return true;
             }
-            return;
+            return false;
         }
         let r = self.box_rect;
         let on_top_border = y == r.y && x >= r.x && x < r.right();
         match m.kind {
-            MouseEventKind::Down(MouseButton::Right) if inside(r, x, y) => self.open_menu(),
-            MouseEventKind::Down(MouseButton::Left) if on_top_border && (x, y) != close_cell(r) => {
+            MouseEventKind::Down(MouseButton::Right) if inside(r, x, y) => {
+                self.open_menu();
+                true
+            }
+            MouseEventKind::Down(MouseButton::Left) if on_top_border && (x, y) != close_cell(r) && self.movable() => {
                 self.drag = Some(Drag { grab: x - r.x, moved: false });
+                false
             }
             MouseEventKind::Drag(MouseButton::Left) => {
+                let Some(grab) = self.drag.as_ref().map(|d| d.grab) else { return false };
+                let size = self.box_size(Utc::now());
+                let spot = nudge(Spot { x: x.saturating_sub(grab), y }, 0, 0, self.term, size);
+                if (spot.x, spot.y) == (r.x, r.y) {
+                    return false;
+                }
                 if let Some(d) = self.drag.as_mut() {
                     d.moved = true;
-                    let grab = d.grab;
-                    let size = self.box_size(Utc::now());
-                    let target = Spot { x: x.saturating_sub(grab), y };
-                    let spot = nudge(target, 0, 0, self.term, size);
-                    self.set_spot(spot);
                 }
+                self.set_spot(spot, size);
+                self.box_rect = Rect::new(spot.x, spot.y, r.width, r.height);
+                true
             }
             MouseEventKind::Up(MouseButton::Left) => match self.drag.take() {
-                Some(d) if d.moved => self.ctl.save_settings(),
-                _ if (x, y) == close_cell(r) => self.request_quit(),
-                _ => {}
+                Some(d) if d.moved => {
+                    self.ctl.save_settings();
+                    false
+                }
+                _ if (x, y) == close_cell(r) => {
+                    self.request_quit();
+                    true
+                }
+                _ => false,
             },
-            _ => {}
+            _ => false,
         }
     }
 }
@@ -411,7 +468,7 @@ mod tests {
         for c in [KeyCode::Left, KeyCode::Left, KeyCode::Char('h'), KeyCode::Down, KeyCode::Char('j')] {
             a.on_terminal(key(c));
         }
-        assert_eq!(a.ctl.settings.pos, Some((53, 2)));
+        assert_eq!(a.ctl.settings.pos, Some((-4, 2)));
     }
 
     #[test]
@@ -436,5 +493,81 @@ mod tests {
         let mut b = app(dir.path());
         b.on_terminal(key(KeyCode::Char('q')));
         assert!(b.quit);
+    }
+
+    #[test]
+    fn a_pane_the_size_of_the_box_cannot_move_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(dir.path());
+        a.term = (46, 5);
+        let mut t = Terminal::new(ratatui::backend::TestBackend::new(46, 5)).unwrap();
+        t.draw(|f| a.draw(f)).unwrap();
+        a.on_terminal(key(KeyCode::Left));
+        a.on_terminal(key(KeyCode::Down));
+        assert_eq!(a.ctl.settings.pos, None);
+        assert!(!dir.path().join("settings.json").exists());
+    }
+
+    #[test]
+    fn plain_pointer_motion_does_not_ask_for_a_redraw() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(dir.path());
+        assert!(!a.on_terminal(mouse(MouseEventKind::Moved, 5, 5)));
+        assert!(a.on_terminal(key(KeyCode::Down)));
+    }
+
+    #[test]
+    fn spot_saved_in_a_small_pane_hugs_the_same_edge_in_a_big_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(dir.path());
+        a.term = (80, 24);
+        let mut t = Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        t.draw(|f| a.draw(f)).unwrap();
+        a.on_terminal(key(KeyCode::Left)); // top-right default at 36 -> 35, one column off the edge
+        t.draw(|f| a.draw(f)).unwrap();
+        assert_eq!(a.box_rect.x, 35);
+        let mut b = app(dir.path()); // fresh app, reads the saved file? settings are loaded by start_controller
+        b.ctl.settings = Settings::load(dir.path());
+        b.term = (120, 40);
+        let mut t = Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+        t.draw(|f| b.draw(f)).unwrap();
+        assert_eq!(b.box_rect.x, 75);
+        // And a pane smaller than the box still draws.
+        b.term = (20, 3);
+        let mut t = Terminal::new(ratatui::backend::TestBackend::new(20, 3)).unwrap();
+        t.draw(|f| b.draw(f)).unwrap();
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn demo_never_touches_the_real_session_store() {
+        use std::sync::atomic::AtomicUsize;
+        #[derive(Clone, Default)]
+        struct Counting(Arc<AtomicUsize>);
+        impl SessionStore for Counting {
+            fn load(&self) -> Option<Session> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                None
+            }
+            fn save(&self, _: &Session) -> io::Result<()> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            fn clear(&self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let real = Counting::default();
+        let mut ctl = start_controller(dir.path().to_path_buf(), Box::new(real.clone()), Arc::new(|_, _| {}), true);
+        assert!(ctl.is_fetching());
+        ctl.apply(Action::SignOut);
+        ctl.prepare_quit();
+        assert_eq!(real.0.load(Ordering::SeqCst), 0, "demo reached the real store");
+
+        // Control: a normal start does read it.
+        let ctl = start_controller(dir.path().to_path_buf(), Box::new(real.clone()), Arc::new(|_, _| {}), false);
+        assert_eq!(real.0.load(Ordering::SeqCst), 1);
+        drop(ctl);
     }
 }

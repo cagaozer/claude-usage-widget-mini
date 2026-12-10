@@ -18,7 +18,8 @@ struct Run {
     child: std::process::Child,
     out: Arc<Mutex<Vec<u8>>>,
     pid_file: std::path::PathBuf,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
+    reader: Option<std::thread::JoinHandle<()>>,
     _stdin: std::process::ChildStdin,
 }
 
@@ -27,8 +28,15 @@ impl Run {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("pid");
         let bin = env!("CARGO_BIN_EXE_claude-usage-widget");
-        // The pty has no size until told; the shell records its pid, then becomes the binary.
-        let cmd = format!("stty cols 100 rows 30; echo $$ > '{}'; exec '{bin}' --tui --demo {extra}", pid_file.display());
+        // The pty has no size until told. The shell notes the terminal settings, runs the
+        // binary (recording its pid so tests can signal it), and notes the settings again:
+        // a terminal left in raw mode shows up as a difference.
+        let d = dir.path().display();
+        let cmd = format!(
+            "stty cols 100 rows 30; stty -g > '{d}/before'; '{bin}' --tui --demo {extra} <&0 & \
+             echo $! > '{pid}'; wait $!; stty -g > '{d}/after'",
+            pid = pid_file.display()
+        );
         let mut child = Command::new("script")
             .args(["-qfec", &cmd, "/dev/null"])
             .env("XDG_CONFIG_HOME", dir.path().join("cfg"))
@@ -43,7 +51,7 @@ impl Run {
         let stdin = child.stdin.take().unwrap();
         let out = Arc::new(Mutex::new(Vec::new()));
         let (mut pipe, sink) = (child.stdout.take().unwrap(), out.clone());
-        std::thread::spawn(move || {
+        let reader = std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
             while let Ok(n) = pipe.read(&mut buf) {
                 if n == 0 {
@@ -52,7 +60,7 @@ impl Run {
                 sink.lock().unwrap().extend_from_slice(&buf[..n]);
             }
         });
-        Run { child, out, pid_file, _dir: dir, _stdin: stdin }
+        Run { child, out, pid_file, dir, reader: Some(reader), _stdin: stdin }
     }
 
     fn text(&self) -> String {
@@ -73,7 +81,18 @@ impl Run {
             assert!(Instant::now() < end, "still running after {secs}s; output: {:?}", self.text());
             std::thread::sleep(Duration::from_millis(20));
         }
-        std::thread::sleep(Duration::from_millis(100)); // let the reader drain
+        // script closing its output ends the reader, so everything written has been read.
+        if let Some(r) = self.reader.take() {
+            r.join().unwrap();
+        }
+    }
+
+    /// The terminal settings before and after the binary ran must be identical.
+    fn assert_terminal_settings_unchanged(&self) {
+        let read = |n: &str| std::fs::read_to_string(self.dir.path().join(n)).unwrap_or_default();
+        let (before, after) = (read("before"), read("after"));
+        assert!(!before.trim().is_empty(), "no stty snapshot taken");
+        assert_eq!(before, after, "terminal left in a different mode (raw mode not undone?)");
     }
 }
 
@@ -101,6 +120,7 @@ fn each_signal_restores(sig: &str) {
     signal(&run, sig);
     run.wait_exit(2);
     assert_restored_at_end(&run.text());
+    run.assert_terminal_settings_unchanged();
 }
 
 #[test]
@@ -121,6 +141,7 @@ fn quit_key_restores_terminal() {
     run._stdin.write_all(b"q").unwrap();
     run.wait_exit(3);
     assert_restored_at_end(&run.text());
+    run.assert_terminal_settings_unchanged();
 }
 
 #[test]
@@ -132,4 +153,21 @@ fn panic_restores_terminal() {
     let panic = out.find("panicked").expect("panic message printed");
     assert!(restore < panic, "terminal restored only after the panic message: {out:?}");
     assert!(out[..restore].contains(SHOW_CURSOR));
+    run.assert_terminal_settings_unchanged();
+}
+
+#[test]
+fn refuses_to_run_without_a_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_claude-usage-widget"))
+        .args(["--tui", "--demo"])
+        .env("XDG_CONFIG_HOME", dir.path())
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty(), "wrote to stdout: {:?}", out.stdout);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("needs a terminal"), "stderr: {err}");
 }
