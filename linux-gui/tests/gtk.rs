@@ -14,8 +14,8 @@ mod linux {
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
-    use usage_core::layout::{content_height, W};
-    use usage_core::view::ViewModel;
+    use usage_core::geometry::{default_position, Rect};
+    use usage_core::layout::W;
 
     const SCREEN: (i32, i32) = (1280, 800);
     const BIN: &str = env!("CARGO_BIN_EXE_claude-usage-widget-gui");
@@ -91,16 +91,30 @@ mod linux {
         None
     }
 
-    /// The widget's top-left on screen, read from the X server (`xwininfo`); `None` if the
-    /// tool is missing or no widget window is mapped.
-    fn widget_position(display: &str) -> Option<(i32, i32)> {
+    /// The widget's size and top-left on screen, read from the X server (`xwininfo`); `None`
+    /// if the tool is missing or no widget window is mapped.
+    fn widget_geometry(display: &str) -> Option<((i32, i32), (i32, i32))> {
         let out = Command::new("xwininfo").args(["-display", display, "-root", "-tree"]).output().ok()?;
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         // e.g.  0x200004 "Claude Usage": ("claude-usage-widget-gui" ...)  252x56+100+120  +100+120
         let line = text.lines().find(|l| l.contains("\"Claude Usage\""))?;
-        let geo = line.split_whitespace().next_back()?;
-        let (x, y) = geo.trim_start_matches('+').split_once('+')?;
-        Some((x.parse().ok()?, y.parse().ok()?))
+        let geo = line.split_whitespace().rev().nth(1)?; // WxH+X+Y
+        let (size, pos) = geo.split_once('+')?;
+        let (w, h) = size.split_once('x')?;
+        let (x, y) = pos.split_once('+')?;
+        Some(((w.parse().ok()?, h.parse().ok()?), (x.parse().ok()?, y.parse().ok()?)))
+    }
+
+    /// Wait up to 3 s for the widget window to appear.
+    fn wait_for_widget(display: &str) -> Option<((i32, i32), (i32, i32))> {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            if let Some(g) = widget_geometry(display) {
+                return Some(g);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        None
     }
 
     fn no_session_file(dir: &Path) {
@@ -142,23 +156,21 @@ mod linux {
         // The saved position is restored; one that is off every screen comes back onto
         // the screen (and stays saved, for when the monitor returns).
         let settings = env.config_dir().join("settings.json");
-        let height = content_height(&ViewModel::Message(String::new()));
-        for (saved, expect) in [("[100,120]", Some((100, 120))), ("[50000,50000]", None)] {
+        for (saved, restored) in [("[100,120]", true), ("[50000,50000]", false)] {
             std::fs::write(&settings, format!("{{\"pos\":{saved}}}")).unwrap();
-            let mut child = env.launch(&["--demo", "--quit-after", "3"]);
-            std::thread::sleep(Duration::from_millis(1500));
+            let mut child = env.launch(&["--demo", "--quit-after", "4"]);
             if have_xwininfo {
-                let pos = widget_position(&env.xvfb.display).expect("no widget window on the X server");
-                match expect {
-                    Some(e) => assert_eq!(pos, e, "position not restored"),
-                    None => assert!(
-                        (0..=SCREEN.0 - W).contains(&pos.0) && (0..=SCREEN.1 - height).contains(&pos.1),
-                        "off-screen position was not pulled back: {pos:?}"
-                    ),
-                }
+                let (size, pos) = wait_for_widget(&env.xvfb.display).expect("no widget window on the X server");
+                assert_eq!(size.0, W, "unexpected panel width");
+                let screen = Rect { left: 0, top: 0, right: SCREEN.0, bottom: SCREEN.1 };
+                // Restored as saved; off every screen means the default top-right spot.
+                let expect = if restored { (100, 120) } else { default_position(size, screen) };
+                assert_eq!(pos, expect, "wrong position for saved {saved}");
+            } else {
+                println!("skipped position check: xwininfo is not available");
             }
-            assert!(wait_within(&mut child, Duration::from_secs(5)).is_some_and(|s| s.success()));
-            if expect.is_none() {
+            assert!(wait_within(&mut child, Duration::from_secs(6)).is_some_and(|s| s.success()));
+            if !restored {
                 let kept = std::fs::read_to_string(&settings).unwrap();
                 assert!(kept.contains("50000"), "the saved spot was overwritten: {kept}");
             }

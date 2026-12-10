@@ -47,6 +47,8 @@ pub struct RunOpts {
 
 /// How long a moved window must stay put before its position is written to disk.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
+/// How long a press may go without the window moving before it no longer counts as a drag.
+const PRESS_GRACE: Duration = Duration::from_secs(3);
 
 struct App {
     ctl: Controller,
@@ -58,63 +60,74 @@ struct App {
     menu: Option<gtk::Menu>,
     /// Where the window is, where the user put it, and what is on disk.
     track: PosTracker,
-    /// Whether the panel paints rounded corners (needs a compositing window system).
-    rounded: bool,
 }
 
-/// Decides when the window's position is written to disk. Only moves the user makes count:
-/// a move the app makes itself (pulling the panel back onto a screen after a monitor
-/// change) must not overwrite the saved spot, so the panel returns there when the monitor
-/// does.
+/// Decides when the window's position is written to disk. Only positions the user dragged
+/// the panel to are saved. Any other move (the app pulling the panel back onto a screen
+/// after a monitor change, the window manager placing or adjusting it, a resize) only
+/// updates where the window is now, so the saved spot survives and the panel returns there
+/// when the monitor does.
 #[derive(Debug)]
 struct PosTracker {
     /// Where the window is now.
     live: Option<(i32, i32)>,
-    /// Where the user last put it: what gets saved.
+    /// Where the current (or last) drag put it.
     wanted: Option<(i32, i32)>,
     /// What the settings file holds (or will keep holding).
     saved: Option<(i32, i32)>,
-    /// The spot the app itself just moved the window to; its `configure-event` is expected.
-    target: Option<(i32, i32)>,
-    /// Bumped on every user move; a save timer only acts if no newer move happened (debounce).
+    /// The user pressed the panel to drag it and the drag has not settled yet.
+    dragging: bool,
+    /// Bumped on every press and drag step; a timer only acts if nothing newer happened.
     gen: u64,
+}
+
+/// What a settled timer found.
+#[derive(Debug, PartialEq)]
+struct Settled {
+    /// The dragged-to position to write, if it differs from what is saved.
+    save: Option<(i32, i32)>,
 }
 
 impl PosTracker {
     fn new(at: (i32, i32)) -> Self {
-        Self { live: Some(at), wanted: Some(at), saved: Some(at), target: None, gen: 0 }
+        Self { live: Some(at), wanted: Some(at), saved: Some(at), dragging: false, gen: 0 }
     }
 
-    /// The app is about to move the window to `to` by itself.
-    fn programmatic_move(&mut self, to: (i32, i32)) {
-        self.target = Some(to);
+    /// The user pressed the panel and a window-manager drag starts. Returns the generation
+    /// to arm a timer with, which ends the drag if it never moves.
+    fn press(&mut self) -> u64 {
+        self.dragging = true;
+        self.gen += 1;
+        self.gen
     }
 
-    /// The window reports position `p`. Returns the debounce generation to arm a save with,
-    /// if this was a move by the user.
+    /// Whether the app may move the window itself (not while the user is dragging it).
+    fn may_clamp(&self) -> bool {
+        !self.dragging
+    }
+
+    /// The window reports position `p`. Returns the generation to arm the settle timer
+    /// with if this is a step of a drag.
     fn configured(&mut self, p: (i32, i32)) -> Option<u64> {
-        if self.live == Some(p) {
-            return None; // a resize, not a move
-        }
         self.live = Some(p);
-        if self.target.take() == Some(p) {
-            return None; // our own move
+        if !self.dragging {
+            return None;
         }
         self.wanted = Some(p);
         self.gen += 1;
         Some(self.gen)
     }
 
-    /// The save timer for `gen` fired: the position to write, if it is still current and new.
-    fn due(&mut self, gen: u64) -> Option<(i32, i32)> {
-        if gen == self.gen {
-            self.flush()
-        } else {
-            None
+    /// The timer for `gen` fired. `None` if something newer happened since (still moving).
+    fn due(&mut self, gen: u64) -> Option<Settled> {
+        if gen != self.gen {
+            return None;
         }
+        self.dragging = false;
+        Some(Settled { save: self.flush() })
     }
 
-    /// The position to write now (at quit, or when the timer fires), if it changed.
+    /// The position to write now (when the drag settles, or at quit), if it changed.
     fn flush(&mut self) -> Option<(i32, i32)> {
         if self.wanted != self.saved {
             self.saved = self.wanted;
@@ -179,12 +192,13 @@ impl App {
     /// Move the window fully onto a monitor if it isn't. The saved position is kept, so
     /// the widget goes back there at the next start if that monitor returns.
     fn keep_on_screen(&mut self) {
+        if !self.track.may_clamp() {
+            return; // mid-drag: the user is placing it; checked again when the drag settles
+        }
         let (x, y) = self.window.position();
         let (areas, primary) = window::work_areas();
         let p = clamp_to_work_areas((x, y), (W, self.height()), &areas, primary);
         if p != (x, y) {
-            // Not the user's doing: don't let it replace the saved spot.
-            self.track.programmatic_move(p);
             self.window.move_(p.0, p.1);
         }
     }
@@ -225,7 +239,6 @@ pub fn run(start: StartMode, opts: RunOpts) -> ExitCode {
             menu_snapshot: MenuSnapshot::default(),
             menu: None,
             track: PosTracker::new((x, y)),
-            rounded: widgets.composited,
         })
     });
 
@@ -298,7 +311,7 @@ pub fn paint(cr: &cairo::Context) {
         if let Ok(slot) = cell.try_borrow() {
             if let Some(a) = slot.as_ref() {
                 let view = a.ctl.view(chrono::Utc::now());
-                draw::paint(cr, &view, content_height(&view) as f64, a.rounded);
+                draw::paint(cr, &view, content_height(&view) as f64, WidgetExt::screen(&a.window).is_some_and(|s| s.is_composited()));
             }
         }
     });
@@ -316,7 +329,9 @@ pub fn on_press(button: u32, x: f64, y: f64, root_x: i32, root_y: i32, time: u32
         1 if !draw::on_close(x, y) && !click_is_sign_in() => {
             // Hand the drag to the window manager. The new position is saved from the
             // configure events it causes. No borrow is held here.
-            if let Some(w) = with_app(|a| a.window.clone()) {
+            let started = with_app(|a| (a.window.clone(), a.track.press()));
+            if let Some((w, gen)) = started {
+                settle_after(gen, PRESS_GRACE);
                 w.begin_move_drag(1, root_x, root_y, time);
             }
         }
@@ -373,21 +388,25 @@ fn begin_sign_in() {}
 /// The window moved or was resized (`configure-event`). Remember where, and write it to
 /// disk once it has been still for a moment.
 pub fn on_configure(pos: (i32, i32)) {
-    let Some(gen) = with_app(|a| {
-        if a.ctl.quitting {
-            return None;
-        }
-        a.track.configured(pos)
-    })
-    .flatten() else {
+    let Some(gen) = with_app(|a| if a.ctl.quitting { None } else { a.track.configured(pos) }).flatten() else {
         return;
     };
-    glib::timeout_add_local_once(SAVE_DELAY, move || {
-        with_app(|a| {
-            if let Some(p) = a.track.due(gen) {
+    settle_after(gen, SAVE_DELAY);
+}
+
+/// After `delay` without anything newer: end the drag and write its position.
+fn settle_after(gen: u64, delay: Duration) {
+    glib::timeout_add_local_once(delay, move || {
+        let settled = with_app(|a| {
+            let s = a.track.due(gen);
+            if let Some(Settled { save: Some(p) }) = s {
                 a.write_position(p);
             }
+            s.is_some()
         });
+        if settled == Some(true) {
+            keep_on_screen(); // a monitor change during the drag was put off
+        }
     });
 }
 
@@ -438,47 +457,73 @@ pub fn quit() {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_drag_is_saved_once_it_settles() {
-        let mut t = PosTracker::new((10, 10));
-        let g1 = t.configured((20, 20)).expect("a user move arms a save");
-        let g2 = t.configured((30, 30)).expect("so does the next step of the drag");
-        assert_eq!(t.due(g1), None, "an older timer must not save mid-drag");
-        assert_eq!(t.due(g2), Some((30, 30)));
-        assert_eq!(t.due(g2), None, "nothing new to write");
+    /// A press, then the window manager reports each step of the drag.
+    fn drag(t: &mut PosTracker, steps: &[(i32, i32)]) -> u64 {
+        t.press();
+        steps.iter().fold(0, |_, &p| t.configured(p).expect("a drag step arms the timer"))
     }
 
     #[test]
-    fn a_resize_is_not_a_move() {
+    fn a_drag_is_saved_once_it_settles() {
         let mut t = PosTracker::new((10, 10));
-        assert_eq!(t.configured((10, 10)), None);
+        t.press();
+        let g1 = t.configured((20, 20)).unwrap();
+        let g2 = t.configured((30, 30)).unwrap();
+        assert_eq!(t.due(g1), None, "an older timer must not save mid-drag");
+        assert_eq!(t.due(g2), Some(Settled { save: Some((30, 30)) }));
+        assert!(t.may_clamp());
+        assert_eq!(t.flush(), None, "nothing new to write");
+    }
+
+    #[test]
+    fn moves_without_a_drag_are_never_saved() {
+        let mut t = PosTracker::new((1000, 100));
+        // The monitor went away: we clamp to (548,100), the window manager lands at (551,97).
+        assert_eq!(t.configured((548, 100)), None);
+        assert_eq!(t.configured((551, 97)), None);
+        assert_eq!(t.flush(), None, "not at quit either");
+        assert_eq!(t.saved, Some((1000, 100)));
+    }
+
+    #[test]
+    fn two_re_clamps_in_a_row_are_not_saved() {
+        let mut t = PosTracker::new((1000, 100));
+        t.configured((548, 100)); // monitors-changed
+        t.configured((500, 100)); // size-changed right after
         assert_eq!(t.flush(), None);
     }
 
     #[test]
-    fn pulling_the_panel_back_onto_a_screen_does_not_replace_the_saved_spot() {
-        let mut t = PosTracker::new((1000, 100));
-        t.programmatic_move((548, 100)); // the monitor went away
-        assert_eq!(t.configured((548, 100)), None, "our own move arms no save");
-        assert_eq!(t.flush(), None, "and nothing is written at quit either");
-        assert_eq!(t.wanted, Some((1000, 100)));
-    }
-
-    #[test]
-    fn a_pending_save_survives_a_re_clamp_with_the_users_spot() {
+    fn the_app_does_not_move_the_window_during_a_drag() {
         let mut t = PosTracker::new((10, 10));
-        let g = t.configured((1000, 100)).unwrap(); // dragged, save pending
-        t.programmatic_move((548, 100));
-        t.configured((548, 100));
-        assert_eq!(t.due(g), Some((1000, 100)), "the user's spot is saved, not the clamped one");
+        let g = drag(&mut t, &[(1000, 100)]);
+        assert!(!t.may_clamp(), "a re-clamp mid-drag would replace the spot the user chose");
+        assert_eq!(t.due(g), Some(Settled { save: Some((1000, 100)) }));
+        assert!(t.may_clamp(), "and is allowed again once it settles");
     }
 
     #[test]
     fn a_drag_after_a_re_clamp_is_saved() {
         let mut t = PosTracker::new((1000, 100));
-        t.programmatic_move((548, 100));
         t.configured((548, 100));
-        let g = t.configured((300, 200)).expect("a user move after the re-clamp arms a save");
-        assert_eq!(t.due(g), Some((300, 200)));
+        let g = drag(&mut t, &[(300, 200)]);
+        assert_eq!(t.due(g), Some(Settled { save: Some((300, 200)) }));
+    }
+
+    #[test]
+    fn a_press_without_movement_saves_nothing() {
+        let mut t = PosTracker::new((10, 10));
+        let g = t.press();
+        assert_eq!(t.due(g), Some(Settled { save: None }));
+        assert!(t.may_clamp(), "the press no longer counts as a drag");
+        assert_eq!(t.configured((5, 5)), None, "a later move is not a drag");
+        assert_eq!(t.flush(), None);
+    }
+
+    #[test]
+    fn a_drag_cut_short_by_quit_is_saved() {
+        let mut t = PosTracker::new((10, 10));
+        drag(&mut t, &[(40, 40)]);
+        assert_eq!(t.flush(), Some((40, 40)));
     }
 }
