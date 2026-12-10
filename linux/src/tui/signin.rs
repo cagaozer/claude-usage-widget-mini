@@ -26,7 +26,7 @@ const WRONG_KEY: &str = "That key wasn't accepted — copy it again";
 const NO_CONNECTION: &str = "Couldn't reach claude.ai — check your connection";
 const CHECKING: &str = "Checking…";
 /// Shown (and waited on) when a checked key could not be stored.
-const NOT_SAVED: &str = "Signed in for this session only — the keyring is locked, so the key wasn't saved.";
+const NOT_SAVED: &str = "Signed in for this session only — the key couldn't be saved (is the keyring locked?).";
 
 /// How long to wait for input before looking at signals and the running check.
 const TICK: Duration = Duration::from_millis(100);
@@ -456,7 +456,7 @@ mod tests {
         assert!(!save_checked(&SaveResult(Err(())), &session(), &mut s));
         assert!(s.unsaved);
         let out = rendered(&s, 110, 10);
-        assert!(out.contains("Signed in for this session only — the keyring is locked, so the key wasn't saved."), "{out}");
+        assert!(out.contains("Signed in for this session only — the key couldn't be saved (is the keyring locked?)."), "{out}");
         assert!(out.contains("Enter to continue") && !out.contains("SECRET"));
         // Typing and Esc do nothing; Enter continues; Ctrl+C still quits.
         assert_eq!(s.on_key(key(KeyCode::Char('x'))), Step::Stay);
