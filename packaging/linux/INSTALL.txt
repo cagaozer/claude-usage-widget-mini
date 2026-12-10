@@ -17,8 +17,14 @@ Install (per user, no root needed)
   cp claude-usage-widget.png ~/.local/share/icons/hicolor/48x48/apps/
 
 Make sure ~/.local/bin is on your PATH (the menu entry runs
-"claude-usage-widget --gui"). Then start "Claude Usage Widget" from the
+"claude-usage-widget --gui"). Note: on Ubuntu, ~/.profile adds ~/.local/bin to
+PATH at login only if the folder already exists. If you just created it with
+the commands above, the menu entry and autostart do nothing until you log out
+and back in. Then start "Claude Usage Widget" from the
 application menu, or run "claude-usage-widget --gui" in a terminal.
+
+If the widget doesn't appear, run "claude-usage-widget-gui" in a terminal to
+see its error messages.
 
 Only want the console? Copy just claude-usage-widget; it needs no desktop
 libraries.

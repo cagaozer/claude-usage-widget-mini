@@ -67,6 +67,7 @@ fn desktop_without_gui_binary_explains() {
     std::fs::copy(BIN, &bin).unwrap();
     let o = launcher(&bin, t.path()).env("DISPLAY", ":99").arg("--gui").output().unwrap();
     assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("claude-usage-widget-gui"), "{:?}", o.stderr);
 }
 
 #[test]

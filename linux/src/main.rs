@@ -19,6 +19,7 @@ fn main() {
     };
     if args.help {
         println!("Usage: claude-usage-widget [--tui | --gui] [--sign-in] [--sign-out] [--help] [--version]");
+        println!("  --sign-in, --sign-out  console only (the desktop widget signs in from its own window)");
         return;
     }
     if args.version {
@@ -45,6 +46,10 @@ fn main() {
         tty: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
     };
     match choose(args.flags, env) {
+        Face::NoDisplay if env.display && gui.is_none() => {
+            eprintln!("claude-usage-widget: claude-usage-widget-gui was not found next to this program or on PATH; the desktop widget needs it (try --tui in a terminal)");
+            std::process::exit(2);
+        }
         Face::NoDisplay => {
             eprintln!("claude-usage-widget: no terminal or display to show the widget in (try --tui in a terminal)");
             std::process::exit(2);
