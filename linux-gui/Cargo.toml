@@ -1,0 +1,29 @@
+[package]
+name = "claude_usage_widget_linux_gui"
+version = "0.1.1"
+edition = "2021"
+description = "Claude usage widget for Linux: the desktop face (floating GTK panel)"
+license = "GPL-3.0-or-later"
+
+[[bin]]
+name = "claude-usage-widget-gui"
+path = "src/main.rs"
+
+# The GTK integration test runs on the main thread and needs a display (xvfb-run).
+[[test]]
+name = "gtk"
+path = "tests/gtk.rs"
+harness = false
+
+# Everything here is Linux-only. On other targets this crate compiles to an empty `main`
+# so `cargo build --workspace` works anywhere.
+[target.'cfg(target_os = "linux")'.dependencies]
+claude_usage_widget_linux = { path = "../linux" }
+usage_core = { path = "../core" }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+gtk = "0.19"
+signal-hook = "0.3"
+pangocairo = "0.22"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tempfile = "3"

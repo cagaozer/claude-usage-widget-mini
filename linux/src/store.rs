@@ -70,6 +70,12 @@ impl LinuxStore<crate::secret::DbusSecret> {
     pub fn new_default() -> Self {
         Self::new(crate::secret::DbusSecret, crate::paths::config_dir())
     }
+
+    /// The desktop face's store: the keyring only. With no config directory there is no
+    /// file fallback, so the key can never be written to a plain file from the desktop.
+    pub fn new_keyring_only() -> Self {
+        Self::new(crate::secret::DbusSecret, None)
+    }
 }
 
 impl<B: SecretBackend> LinuxStore<B> {
@@ -343,5 +349,14 @@ mod tests {
     fn debug_never_shows_key() {
         let s = Stored { session_key: "sekrit".into(), last_active_org: None, saved_at: Utc::now() };
         assert!(!format!("{s:?}").contains("sekrit"));
+    }
+
+    #[test]
+    fn keyring_only_store_never_writes_a_file() {
+        // No directory: with no keyring either, saving fails instead of falling back.
+        let store = LinuxStore::new(FakeSecret::failing(SecretError::Unavailable), None);
+        assert!(store.save(&session("k")).is_err());
+        assert!(store.load().is_none());
+        assert!(store.file_path().is_none());
     }
 }

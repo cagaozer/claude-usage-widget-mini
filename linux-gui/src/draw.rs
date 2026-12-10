@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Paints the widget with Cairo and Pango, using the same layout and colors as Windows
+//! and macOS (`usage_core::layout`). Coordinates are logical pixels with y growing
+//! downwards, so the numbers match the other platforms one-to-one; GTK scales them.
+
+use gtk::{cairo, pango};
+use usage_core::layout::{self, level_color, Rgb, CLOSE, COL_BAR, COL_LABEL, COL_PCT, COL_REMAIN, NOTE_H, PAD, ROW_H, W};
+use usage_core::view::{Status, ViewModel};
+
+/// The widget's font: the desktop's UI font (Ubuntu or Cantarell), else the default
+/// sans. 9 pt is 12 px at Pango's 96 DPI, the size the other platforms use.
+pub const FONT: &str = "Ubuntu, Cantarell, Sans 9";
+
+/// Corner radius of the panel (the window itself is transparent around it).
+pub const RADIUS: f64 = 8.0;
+
+/// A pixel-space rectangle `(left, top, width, height)`.
+pub type Box4 = (f64, f64, f64, f64);
+
+/// The close (✕) box, in widget coordinates. Matches the other platforms' hit area.
+pub fn close_rect() -> Box4 {
+    ((W - CLOSE - 4) as f64, 4.0, CLOSE as f64, CLOSE as f64)
+}
+
+/// Whether the point is inside the ✕ box.
+pub fn on_close(x: f64, y: f64) -> bool {
+    let (l, t, w, h) = close_rect();
+    x >= l && x < l + w && y >= t && y < t + h
+}
+
+fn font(bold: bool) -> pango::FontDescription {
+    let mut f = pango::FontDescription::from_string(FONT);
+    if bold {
+        f.set_weight(pango::Weight::Bold);
+    }
+    f
+}
+
+/// Width in pixels of `s` on one line in the widget's font.
+#[cfg(test)]
+fn text_width(cr: &cairo::Context, s: &str, bold: bool) -> i32 {
+    let layout = pangocairo::functions::create_layout(cr);
+    layout.set_font_description(Some(&font(bold)));
+    layout.set_text(s);
+    layout.pixel_size().0
+}
+
+fn set_color(cr: &cairo::Context, c: Rgb) {
+    cr.set_source_rgb(c.0 as f64 / 255.0, c.1 as f64 / 255.0, c.2 as f64 / 255.0);
+}
+
+#[derive(Clone, Copy)]
+enum Align {
+    Left,
+    Right,
+    Center,
+}
+
+/// One line of text in the horizontal span `left..right`, vertically centered in
+/// `top..top + height`; too-long text is cut with an ellipsis.
+#[allow(clippy::too_many_arguments)] // one call per text cell, mirroring the other platforms
+fn line(cr: &cairo::Context, s: &str, bold: bool, c: Rgb, (left, right): (f64, f64), top: f64, height: f64, align: Align) {
+    let layout = pangocairo::functions::create_layout(cr);
+    layout.set_font_description(Some(&font(bold)));
+    layout.set_text(s);
+    layout.set_ellipsize(pango::EllipsizeMode::End);
+    layout.set_width(((right - left) * pango::SCALE as f64) as i32);
+    let (tw, th) = layout.pixel_size();
+    let x = match align {
+        Align::Left => left,
+        Align::Right => right - tw as f64,
+        Align::Center => left + (right - left - tw as f64) / 2.0,
+    };
+    set_color(cr, c);
+    cr.move_to(x, top + (height - th as f64) / 2.0);
+    pangocairo::functions::show_layout(cr, &layout);
+}
+
+fn span(c: (i32, i32)) -> (f64, f64) {
+    (c.0 as f64, c.1 as f64)
+}
+
+fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -FRAC_PI_2, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, FRAC_PI_2);
+    cr.arc(x + r, y + h - r, r, FRAC_PI_2, PI);
+    cr.arc(x + r, y + r, r, PI, 3.0 * FRAC_PI_2);
+    cr.close_path();
+}
+
+fn fill_rect(cr: &cairo::Context, c: Rgb, x: f64, y: f64, w: f64, h: f64) {
+    set_color(cr, c);
+    cr.rectangle(x, y, w, h);
+    let _ = cr.fill();
+}
+
+/// Paint the whole widget for `v`, `height` logical pixels tall.
+pub fn paint(cr: &cairo::Context, v: &ViewModel, height: f64) {
+    let w = W as f64;
+
+    // Start from a clear surface, then a rounded dark background: the window is
+    // transparent (RGBA visual), so the corners are too.
+    cr.save().ok();
+    cr.set_operator(cairo::Operator::Source);
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
+    let _ = cr.paint();
+    cr.restore().ok();
+    set_color(cr, layout::BG);
+    rounded_rect(cr, 0.0, 0.0, w, height, RADIUS);
+    let _ = cr.fill();
+
+    let (cl, ct, cw, ch) = close_rect();
+    line(cr, "✕", false, layout::DIM, (cl, cl + cw), ct, ch, Align::Center);
+
+    match v {
+        ViewModel::Message(m) => {
+            let (left, right) = (PAD as f64, (W - CLOSE - 8) as f64);
+            let layout = pangocairo::functions::create_layout(cr);
+            layout.set_font_description(Some(&font(false)));
+            layout.set_text(m);
+            layout.set_width(((right - left) * pango::SCALE as f64) as i32);
+            layout.set_wrap(pango::WrapMode::WordChar);
+            layout.set_ellipsize(pango::EllipsizeMode::End);
+            // Room for two lines (content_height gives messages two rows); beyond that, cut.
+            layout.set_height(-2);
+            let th = layout.pixel_size().1 as f64;
+            set_color(cr, layout::TEXT);
+            cr.move_to(left, (height - th) / 2.0);
+            pangocairo::functions::show_layout(cr, &layout);
+        }
+        ViewModel::Rows { rows, status, note } => {
+            let stale = *status == Status::Stale;
+            let text = if stale { layout::DIM } else { layout::TEXT };
+            for (i, row) in rows.iter().enumerate() {
+                let top = (PAD + ROW_H * i as i32) as f64;
+                let h = ROW_H as f64;
+                line(cr, &row.label, true, text, span(COL_LABEL), top, h, Align::Left);
+
+                // Bar: a 6 px track, filled up to the usage fraction.
+                let (bl, br) = span(COL_BAR);
+                let mid = top + h / 2.0;
+                fill_rect(cr, layout::TRACK, bl, mid - 3.0, br - bl, 6.0);
+                let filled = ((br - bl) * row.fill).round();
+                if filled > 0.0 {
+                    fill_rect(cr, level_color(row.level, stale), bl, mid - 3.0, filled, 6.0);
+                }
+
+                line(cr, &row.pct_text, false, text, span(COL_PCT), top, h, Align::Right);
+                line(cr, &row.remaining, false, layout::DIM, span(COL_REMAIN), top, h, Align::Left);
+            }
+            if let Some(n) = note {
+                let top = (PAD + ROW_H * rows.len() as i32) as f64;
+                line(cr, n, false, layout::DIM, (PAD as f64, w - PAD as f64), top, NOTE_H as f64, Align::Left);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use usage_core::layout::content_height;
+    use usage_core::usage::{Limits, Window};
+    use usage_core::view::{build_view, AppState};
+
+    /// Cairo and Pango need no display; this is the same context a window would give.
+    fn surface(h: i32) -> (cairo::ImageSurface, cairo::Context) {
+        let s = cairo::ImageSurface::create(cairo::Format::ARgb32, W, h).unwrap();
+        let cr = cairo::Context::new(&s).unwrap();
+        (s, cr)
+    }
+
+    #[test]
+    fn columns_fit_longest_strings() {
+        let (_s, cr) = surface(40);
+        let width = |c: (i32, i32)| c.1 - c.0;
+        for s in ["Session", "Weekly", "Opus wk", "Sonnet wk"] {
+            assert!(text_width(&cr, s, true) <= width(COL_LABEL), "label {s:?} clipped");
+        }
+        for s in ["resetting…", "23h 59m", "6d 23h", "59m"] {
+            assert!(text_width(&cr, s, false) <= width(COL_REMAIN), "countdown {s:?} clipped");
+        }
+        for s in ["100%", "130%"] {
+            assert!(text_width(&cr, s, false) <= width(COL_PCT), "percent {s:?} clipped");
+        }
+        // Columns don't overlap each other or the close button, and fit the window.
+        assert!(COL_LABEL.1 <= COL_BAR.0 && COL_BAR.1 <= COL_PCT.0 && COL_PCT.1 <= COL_REMAIN.0);
+        assert!(COL_REMAIN.1 <= W - CLOSE - 4);
+    }
+
+    /// The (r, g, b) of the pixel at (x, y).
+    fn pixel(s: &mut cairo::ImageSurface, x: i32, y: i32) -> (u8, u8, u8, u8) {
+        s.flush();
+        let stride = s.stride() as usize;
+        let data = s.data().unwrap();
+        let i = y as usize * stride + x as usize * 4;
+        (data[i + 2], data[i + 1], data[i], data[i + 3]) // ARGB32 little endian: B G R A
+    }
+
+    fn close(a: u8, b: u8) -> bool {
+        (a as i32 - b as i32).abs() <= 2
+    }
+
+    #[test]
+    fn paint_smoke() {
+        let win = |u| Window { utilization: u, resets_at: None };
+        let limits = Limits { session: win(60.0), weekly: win(10.0), extra: vec![] };
+        let view = build_view(&AppState::Data { limits, stale: false }, Utc::now());
+        let h = content_height(&view);
+        let (mut s, cr) = surface(h);
+        paint(&cr, &view, h as f64);
+        drop(cr);
+
+        // The middle of the filled part of the session bar (60% of 48 px) is the green level color.
+        let (r, g, b, _) = pixel(&mut s, COL_BAR.0 + 10, PAD + ROW_H / 2);
+        let green = layout::GREEN;
+        assert!(close(r, green.0) && close(g, green.1) && close(b, green.2), "bar pixel {r},{g},{b}");
+
+        // Plain background between the rows and the window edge.
+        let (r, g, b, a) = pixel(&mut s, W / 2, h - 3);
+        assert_eq!((r, g, b, a), (layout::BG.0, layout::BG.1, layout::BG.2, 255));
+
+        // Rounded corners stay transparent.
+        assert_eq!(pixel(&mut s, 0, 0).3, 0);
+    }
+}

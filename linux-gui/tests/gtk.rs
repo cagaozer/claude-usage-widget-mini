@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Runs the desktop binary against a private X server (Xvfb), so no window ever reaches
+//! the real desktop. One test file with no harness: GTK wants the main thread, and the
+//! checks run one after another. Debug builds only (`--demo` and `--quit-after` don't
+//! exist in release builds).
+//!
+//! Skips (exit 0) on other OSes, in release builds, and when Xvfb isn't installed.
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+mod linux {
+    use std::io::{BufRead, BufReader};
+    use std::path::Path;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const BIN: &str = env!("CARGO_BIN_EXE_claude-usage-widget-gui");
+
+    /// A throwaway X server; killed on drop.
+    struct Xvfb {
+        child: Child,
+        display: String,
+    }
+
+    impl Xvfb {
+        fn start() -> Option<Xvfb> {
+            // `-displayfd 1` prints the chosen display number to stdout once it is ready.
+            let mut child = Command::new("Xvfb")
+                .args(["-displayfd", "1", "-screen", "0", "1280x800x24", "-nolisten", "tcp"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()?;
+            let mut line = String::new();
+            BufReader::new(child.stdout.take()?).read_line(&mut line).ok()?;
+            let n: u32 = line.trim().parse().ok()?;
+            Some(Xvfb { child, display: format!(":{n}") })
+        }
+    }
+
+    impl Drop for Xvfb {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    /// The widget, isolated from the user's keyring, config and desktop session.
+    struct Env {
+        xvfb: Xvfb,
+        home: tempfile::TempDir,
+    }
+
+    impl Env {
+        fn config_dir(&self) -> std::path::PathBuf {
+            self.home.path().join("config/claude-usage-widget")
+        }
+
+        fn launch(&self, extra: &[&str]) -> Child {
+            Command::new(BIN)
+                .args(extra)
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .env("DISPLAY", &self.xvfb.display)
+                .env("HOME", self.home.path())
+                .env("XDG_CONFIG_HOME", self.home.path().join("config"))
+                .env("XDG_RUNTIME_DIR", self.home.path().join("run"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .expect("start the desktop binary")
+        }
+    }
+
+    fn wait_within(child: &mut Child, limit: Duration) -> Option<std::process::ExitStatus> {
+        let start = Instant::now();
+        while start.elapsed() < limit {
+            if let Some(s) = child.try_wait().unwrap() {
+                return Some(s);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        None
+    }
+
+    /// The widget's top-left on screen, read from the X server (`xwininfo`); `None` if the
+    /// tool is missing or no widget window is mapped.
+    fn widget_position(display: &str) -> Option<(i32, i32)> {
+        let out = Command::new("xwininfo").args(["-display", display, "-root", "-tree"]).output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        // e.g.  0x200004 "Claude Usage": ("claude-usage-widget-gui" ...)  252x56+100+120  +100+120
+        let line = text.lines().find(|l| l.contains("\"Claude Usage\""))?;
+        let geo = line.split_whitespace().next_back()?;
+        let (x, y) = geo.trim_start_matches('+').split_once('+')?;
+        Some((x.parse().ok()?, y.parse().ok()?))
+    }
+
+    fn no_session_file(dir: &Path) {
+        assert!(!dir.join("session.json").exists(), "the desktop face wrote a session file");
+    }
+
+    pub fn main() {
+        let Some(xvfb) = Xvfb::start() else {
+            println!("skipped: Xvfb is not available");
+            return;
+        };
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("run")).unwrap();
+        let env = Env { xvfb, home };
+
+        // The demo shows up, then quits through the normal path, well within 5 s.
+        let mut child = env.launch(&["--demo", "--quit-after", "2"]);
+        let status = wait_within(&mut child, Duration::from_secs(5)).expect("demo did not exit within 5 s");
+        assert!(status.success(), "demo exited with {status}");
+        assert!(env.config_dir().join("settings.json").is_file(), "settings were not saved on quit");
+        no_session_file(&env.config_dir());
+        println!("ok: demo starts and quits");
+
+        // A second launch while one is running exits quietly.
+        let mut first = env.launch(&["--demo", "--quit-after", "4"]);
+        std::thread::sleep(Duration::from_millis(1200));
+        let mut second = env.launch(&["--demo", "--quit-after", "4"]);
+        let status = wait_within(&mut second, Duration::from_secs(2)).expect("second launch did not exit");
+        assert!(status.success(), "second launch exited with {status}");
+        let status = wait_within(&mut first, Duration::from_secs(6)).expect("first instance did not exit");
+        assert!(status.success());
+        no_session_file(&env.config_dir());
+        println!("ok: single instance");
+
+        // The saved position is restored; one that is off every screen comes back onto
+        // the screen (and stays saved, for when the monitor returns).
+        let settings = env.config_dir().join("settings.json");
+        for (saved, expect) in [("[100,120]", Some((100, 120))), ("[50000,50000]", None)] {
+            std::fs::write(&settings, format!("{{\"pos\":{saved}}}")).unwrap();
+            let mut child = env.launch(&["--demo", "--quit-after", "3"]);
+            std::thread::sleep(Duration::from_millis(1500));
+            match widget_position(&env.xvfb.display) {
+                Some(pos) => match expect {
+                    Some(e) => assert_eq!(pos, e, "position not restored"),
+                    None => assert!(
+                        (0..=1280 - 252).contains(&pos.0) && (0..=800 - 56).contains(&pos.1),
+                        "off-screen position was not pulled back: {pos:?}"
+                    ),
+                },
+                None => println!("skipped position check: xwininfo found no widget window"),
+            }
+            assert!(wait_within(&mut child, Duration::from_secs(5)).is_some_and(|s| s.success()));
+            let kept = std::fs::read_to_string(&settings).unwrap();
+            assert!(kept.contains(if expect.is_some() { "120" } else { "50000" }), "saved position lost: {kept}");
+        }
+        println!("ok: position restored and clamped");
+    }
+}
+
+fn main() {
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    linux::main();
+    #[cfg(not(all(target_os = "linux", debug_assertions)))]
+    println!("skipped: needs a Linux debug build");
+}
