@@ -34,17 +34,24 @@ const TICK: Duration = Duration::from_millis(100);
 /// (empty, or containing whitespace or control characters, which no key does).
 pub fn normalize(input: &str) -> Option<String> {
     let mut s = input.trim();
+    let mut header = false;
     if s.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("cookie:")) {
         s = s[7..].trim();
+        header = true;
     }
-    let value = if s.contains('=') {
-        // Cookies: the first one named exactly `sessionKey` (not `xsessionKey`).
-        s.split(';').find_map(|piece| {
-            let (name, value) = piece.split_once('=')?;
-            (name.trim() == "sessionKey").then_some(value)
-        })?
-    } else {
-        s.split(';').next().unwrap_or("")
+    // Cookies: the first one named exactly `sessionKey` (not `xsessionKey`).
+    let named = s.split(';').find_map(|piece| {
+        let (name, value) = piece.split_once('=')?;
+        (name.trim() == "sessionKey").then_some(value)
+    });
+    let value = match named {
+        Some(v) => v,
+        // A bare key, perhaps with a stray `;` after it.
+        None if !s.contains('=') => s.split(';').next().unwrap_or(""),
+        // A bare key may end in base64 `=` padding; only a cookie list without
+        // `sessionKey` is rejected.
+        None if !header && !s.contains(';') => s,
+        None => return None,
     };
     let v = value.trim().trim_matches(|c| c == '"' || c == '\'').trim();
     if v.is_empty() || v.chars().any(|c| c.is_whitespace() || c.is_control()) {
@@ -288,7 +295,11 @@ mod tests {
         assert_eq!(normalize("cookie:\tsessionKey=v"), Some("v".into()));
         assert_eq!(normalize("sessionKey=v\r\n"), Some("v".into()));
         assert_eq!(normalize("Cookie: a=1; xsessionKey=2"), None);
-        assert_eq!(normalize("a=1"), None);
+        assert_eq!(normalize("a=1; b=2"), None);
+        // Base64 padding in a bare key is kept, not mistaken for a cookie.
+        assert_eq!(normalize("sk-ant-sid01-abc=="), Some("sk-ant-sid01-abc==".into()));
+        assert_eq!(normalize("\"sk-ant-sid01-abc=\""), Some("sk-ant-sid01-abc=".into()));
+        assert_eq!(normalize("sk-ant-sid01-abc;"), bare);
         assert_eq!(normalize(""), None);
         assert_eq!(normalize("   "), None);
         assert_eq!(normalize("sessionKey="), None);
