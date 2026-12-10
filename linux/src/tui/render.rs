@@ -9,7 +9,7 @@ use ratatui::{
     widgets::{Block, Paragraph, Wrap},
     Frame,
 };
-use usage_core::layout::{level_color, Rgb, BG, DIM, TEXT};
+use usage_core::layout::{Palette, Rgb, ACCENT, DARK};
 
 use super::color::ColorMode;
 use usage_core::view::{Row, Status, ViewModel, MSG_SIGNED_OUT};
@@ -34,6 +34,8 @@ const MSG_SIGNED_OUT_TUI: &str = "Signed out — press s to sign in";
 pub struct Glyphs {
     pub unicode: bool,
     pub colors: ColorMode,
+    /// The colours in use (the theme); the loop swaps it when the setting changes.
+    pub pal: &'static Palette,
 }
 
 impl Glyphs {
@@ -56,7 +58,7 @@ impl Glyphs {
                 v.contains("utf-8") || v.contains("utf8")
             })
             .unwrap_or(false);
-        Glyphs { unicode, colors: ColorMode::True }
+        Glyphs { unicode, colors: ColorMode::True, pal: &DARK }
     }
 
     /// A palette colour as this terminal shows it.
@@ -64,7 +66,7 @@ impl Glyphs {
         self.colors.map(c)
     }
 
-    fn border(self) -> border::Set {
+    pub(crate) fn border(self) -> border::Set {
         if self.unicode {
             border::ROUNDED
         } else {
@@ -118,17 +120,20 @@ pub fn close_cell(area: Rect) -> (u16, u16) {
 }
 
 /// Draw the box into `area` (clipped to the frame).
-pub fn draw(f: &mut Frame, area: Rect, v: &ViewModel, g: Glyphs) {
+/// `attention` draws the border in the accent colour (signed out); the text is unchanged.
+pub fn draw(f: &mut Frame, area: Rect, v: &ViewModel, g: Glyphs, attention: bool) {
     let area = area.intersection(f.area());
     if area.is_empty() {
         return;
     }
     let stale = matches!(v, ViewModel::Rows { status: Status::Stale, .. });
-    let frame_color = if stale { DIM } else { TEXT };
+    let pal = g.pal;
+    let frame_color = if stale { pal.dim } else { pal.text };
+    let border_color = if attention { ACCENT } else { pal.dim };
     let block = Block::bordered()
         .border_set(g.border())
-        .style(Style::new().bg(g.color(BG)))
-        .border_style(Style::new().fg(g.color(DIM)))
+        .style(Style::new().bg(g.color(pal.bg)))
+        .border_style(Style::new().fg(g.color(border_color)))
         .title(format!("{} Claude usage ", if g.unicode { "─" } else { "-" }))
         .title_style(Style::new().fg(g.color(frame_color)));
     let inner = block.inner(area);
@@ -137,7 +142,7 @@ pub fn draw(f: &mut Frame, area: Rect, v: &ViewModel, g: Glyphs) {
     // The close mark sits in the top border, one cell in from the corner.
     let (cx, cy) = close_cell(area);
     if area.width >= 20 {
-        f.buffer_mut().set_stringn(cx - 1, cy, format!(" {} ", g.close()), 3, Style::new().fg(g.color(DIM)));
+        f.buffer_mut().set_stringn(cx - 1, cy, format!(" {} ", g.close()), 3, Style::new().fg(g.color(pal.dim)));
     }
     if inner.is_empty() {
         return;
@@ -147,7 +152,7 @@ pub fn draw(f: &mut Frame, area: Rect, v: &ViewModel, g: Glyphs) {
         ViewModel::Message(m) => {
             let m = if m == MSG_SIGNED_OUT { MSG_SIGNED_OUT_TUI } else { m.as_str() };
             let p = Paragraph::new(Line::raw(g.text(m)))
-                .style(Style::new().fg(g.color(TEXT)))
+                .style(Style::new().fg(g.color(pal.text)))
                 .wrap(Wrap { trim: true });
             f.render_widget(p, Rect { x: inner.x + 1, width: inner.width.saturating_sub(1), ..inner });
         }
@@ -165,7 +170,7 @@ pub fn draw(f: &mut Frame, area: Rect, v: &ViewModel, g: Glyphs) {
                 let y = inner.y + rows.len() as u16;
                 if y < inner.bottom() {
                     let w = inner.width.saturating_sub(1) as usize;
-                    f.buffer_mut().set_stringn(inner.x + 1, y, g.text(n), w, Style::new().fg(g.color(DIM)));
+                    f.buffer_mut().set_stringn(inner.x + 1, y, g.text(n), w, Style::new().fg(g.color(pal.dim)));
                 }
             }
         }
@@ -185,9 +190,10 @@ fn remain_width(rows: &[Row], inner_w: u16, g: Glyphs) -> u16 {
 }
 
 fn draw_row(f: &mut Frame, inner: Rect, y: u16, r: &Row, stale: bool, g: Glyphs, remain_w: u16) {
-    let text_style = Style::new().fg(g.color(if stale { DIM } else { TEXT }));
-    let dim_style = Style::new().fg(g.color(DIM));
-    let bar_style = Style::new().fg(g.color(level_color(r.level, stale)));
+    let pal = g.pal;
+    let text_style = Style::new().fg(g.color(if stale { pal.dim } else { pal.text }));
+    let dim_style = Style::new().fg(g.color(pal.dim));
+    let bar_style = Style::new().fg(g.color(pal.level(r.level, stale)));
     let track_style = dim_style;
 
     let with_remain = remain_w > 0;
@@ -224,11 +230,11 @@ mod tests {
     use super::*;
     use ratatui::{backend::TestBackend, buffer::Buffer, style::Color, Terminal};
     use usage_core::format::Level;
-    use usage_core::layout::{DIM, RED};
+    use usage_core::layout::{BG, DIM, LIGHT, RED, TEXT};
     use usage_core::view::{Row, Status, ViewModel, MSG_OFFLINE, MSG_SIGNED_OUT};
 
-    const U: Glyphs = Glyphs { unicode: true, colors: ColorMode::True };
-    const A: Glyphs = Glyphs { unicode: false, colors: ColorMode::True };
+    const U: Glyphs = Glyphs { unicode: true, colors: ColorMode::True, pal: &DARK };
+    const A: Glyphs = Glyphs { unicode: false, colors: ColorMode::True, pal: &DARK };
 
     fn row(label: &str, pct: f64, remaining: &str, level: Level) -> Row {
         Row {
@@ -254,7 +260,7 @@ mod tests {
 
     fn render(v: &ViewModel, g: Glyphs, w: u16, h: u16) -> Buffer {
         let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
-        t.draw(|f| draw(f, f.area(), v, g)).unwrap();
+        t.draw(|f| draw(f, f.area(), v, g, false)).unwrap();
         t.backend().buffer().clone()
     }
 
@@ -381,7 +387,7 @@ mod tests {
         }
         // Area larger than the buffer must not panic either.
         let mut t = Terminal::new(TestBackend::new(10, 3)).unwrap();
-        t.draw(|f| draw(f, Rect::new(5, 1, 44, 6), &v, U)).unwrap();
+        t.draw(|f| draw(f, Rect::new(5, 1, 44, 6), &v, U, true)).unwrap();
     }
 
     #[test]
@@ -413,7 +419,7 @@ mod tests {
             (ColorMode::Indexed, ColorMode::Indexed.map(BG)),
             (ColorMode::Basic, Color::Black),
         ] {
-            let g = Glyphs { unicode: true, colors: mode };
+            let g = Glyphs { unicode: true, colors: mode, pal: &DARK };
             let b = render(&v, g, BOX_W, box_height(&v));
             for y in 0..b.area.height {
                 for x in 0..b.area.width {
@@ -422,6 +428,60 @@ mod tests {
             }
             // Text and bars use the mapped colours too.
             assert_eq!(b[(2, 1)].fg, mode.map(TEXT));
+        }
+    }
+
+    #[test]
+    fn signed_out_draws_the_border_in_the_accent_and_leaves_the_text() {
+        let accent = Color::Rgb(ACCENT.0, ACCENT.1, ACCENT.2);
+        let v = ViewModel::Message(MSG_SIGNED_OUT.into());
+        let mut t = Terminal::new(TestBackend::new(BOX_W, 4)).unwrap();
+        t.draw(|f| draw(f, f.area(), &v, U, true)).unwrap();
+        let b = t.backend().buffer();
+        for x in 0..BOX_W {
+            if b[(x, 3)].symbol() != " " {
+                assert_eq!(b[(x, 3)].fg, accent, "bottom border at {x}");
+            }
+        }
+        assert_eq!(b[(0, 1)].fg, accent);
+        assert_eq!(b[(BOX_W - 1, 2)].fg, accent);
+        // The message keeps the text colour.
+        let c = (0..BOX_W).find(|&x| b[(x, 1)].symbol() == "S").unwrap();
+        assert_eq!(b[(c, 1)].fg, Color::Rgb(DARK.text.0, DARK.text.1, DARK.text.2));
+        // Without attention the border is the dim colour.
+        assert_eq!(render(&v, U, BOX_W, 4)[(0, 1)].fg, Color::Rgb(DIM.0, DIM.1, DIM.2));
+    }
+
+    #[test]
+    fn accent_border_maps_to_the_terminal_depth() {
+        let v = ViewModel::Message(MSG_SIGNED_OUT.into());
+        for mode in [ColorMode::True, ColorMode::Indexed, ColorMode::Basic] {
+            let g = Glyphs { unicode: true, colors: mode, pal: &DARK };
+            let mut t = Terminal::new(TestBackend::new(BOX_W, 4)).unwrap();
+            t.draw(|f| draw(f, f.area(), &v, g, true)).unwrap();
+            assert_eq!(t.backend().buffer()[(0, 1)].fg, mode.map(ACCENT), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn the_light_palette_paints_a_light_box_at_every_depth() {
+        let v = data(false, 39.0);
+        for (mode, bg, fg) in [
+            (ColorMode::True, Color::Rgb(0xF7, 0xF7, 0xF5), Color::Rgb(0x1F, 0x1F, 0x1E)),
+            (ColorMode::Indexed, ColorMode::Indexed.map(LIGHT.bg), ColorMode::Indexed.map(LIGHT.text)),
+            (ColorMode::Basic, Color::White, Color::Black),
+        ] {
+            let g = Glyphs { unicode: true, colors: mode, pal: &LIGHT };
+            let b = render(&v, g, BOX_W, box_height(&v));
+            for y in 0..b.area.height {
+                for x in 0..b.area.width {
+                    assert_eq!(b[(x, y)].bg, bg, "{mode:?} cell {x},{y}");
+                }
+            }
+            assert_eq!(b[(2, 1)].fg, fg, "{mode:?} text");
+            // Bars use the light palette's green.
+            let c = (0..BOX_W).find(|&x| b[(x, 1)].symbol() == "█").unwrap();
+            assert_eq!(b[(c, 1)].fg, mode.map(LIGHT.green), "{mode:?} bar");
         }
     }
 

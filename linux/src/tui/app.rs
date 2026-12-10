@@ -19,12 +19,15 @@ use usage_core::fetcher::Event;
 use usage_core::menu::{build_menu, Action};
 use usage_core::session::{Session, SessionStore};
 use usage_core::settings::Settings;
-use usage_core::view::AppState;
+use usage_core::layout::palette;
+use usage_core::view::{attention, AppState};
 
+use super::about::AboutBox;
 use super::menu::ConsoleMenu;
 use super::place::{fills, from_stored, nudge, place, to_stored, Spot};
 use super::signin;
 use super::render::{box_height, close_cell, draw, Glyphs, BOX_W};
+use super::theme::system_dark;
 use super::term::{install_panic_hook, spawn_watchdog, TerminalGuard};
 
 /// How long to wait for input before checking signals, fetcher events and the clock.
@@ -54,11 +57,15 @@ struct App {
     store: Box<dyn SessionStore>,
     glyphs: Glyphs,
     menu: Option<ConsoleMenu>,
+    /// The About overlay, while it is open.
+    about: Option<AboutBox>,
     drag: Option<Drag>,
     /// Where the box and the menu were last drawn, for mouse hits.
     box_rect: Rect,
     menu_rect: Rect,
     term: (u16, u16),
+    /// Whether `COLORFGBG` says the terminal is dark (for "Match system").
+    system_dark: bool,
     quit: bool,
     /// Set by the `s` key or the menu; the loop opens the screen (it owns the terminal).
     want_sign_in: bool,
@@ -177,10 +184,12 @@ fn event_loop(
         store,
         glyphs: Glyphs::detect(),
         menu: None,
+        about: None,
         drag: None,
         box_rect: Rect::default(),
         menu_rect: Rect::default(),
         term: (0, 0),
+        system_dark: system_dark(),
         quit: false,
         want_sign_in: opts.sign_in,
     };
@@ -229,6 +238,9 @@ fn event_loop(
             let _ = app.ctl.handle_posted(gen, ev);
             dirty = true;
         }
+        if let Some(about) = app.about.as_mut() {
+            dirty |= about.poll();
+        }
         let now_minute = Utc::now().timestamp() / 60;
         if now_minute != minute {
             minute = now_minute;
@@ -255,11 +267,17 @@ impl App {
         let size = (BOX_W.min(self.term.0), box_height(&view));
         let rect = place(self.term, size, self.saved_spot(size));
         self.box_rect = rect;
-        draw(f, rect, &view, self.glyphs);
+        // The theme is read at each draw: a change in the menu shows at once, and a
+        // terminal's COLORFGBG is only a hint taken from the environment at start.
+        let g = Glyphs { pal: palette(self.ctl.settings.theme, self.system_dark), ..self.glyphs };
+        draw(f, rect, &view, g, attention(&self.ctl.state));
         self.menu_rect = Rect::default();
         if let Some(menu) = &self.menu {
-            self.menu_rect = menu.rect(f.area(), rect, self.glyphs);
-            menu.draw(f, self.menu_rect, self.glyphs);
+            self.menu_rect = menu.rect(f.area(), rect, g);
+            menu.draw(f, self.menu_rect, g);
+        }
+        if let Some(about) = &self.about {
+            about.draw(f, g);
         }
     }
 
@@ -295,6 +313,9 @@ impl App {
         if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
             return self.request_quit(); // raw mode turns Ctrl+C into a key, not SIGINT
         }
+        if self.about.is_some() {
+            return self.on_about_key(k.code);
+        }
         if self.menu.is_some() {
             return self.on_menu_key(k.code);
         }
@@ -305,6 +326,7 @@ impl App {
             }
             KeyCode::Char('s') => self.begin_sign_in(),
             KeyCode::Char('m') => self.open_menu(),
+            KeyCode::Char('a') => self.about = Some(AboutBox::new()),
             KeyCode::Left | KeyCode::Char('h') => self.move_box((-1, 0)),
             KeyCode::Right | KeyCode::Char('l') => self.move_box((1, 0)),
             KeyCode::Up | KeyCode::Char('k') => self.move_box((0, -1)),
@@ -324,6 +346,19 @@ impl App {
         }
     }
 
+    /// Esc closes (dropping a check still running); `u` checks for updates.
+    fn on_about_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Esc => self.about = None,
+            KeyCode::Char('u') => {
+                if let Some(about) = self.about.as_mut() {
+                    about.start_check(usage_core::update::check);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn open_menu(&mut self) {
         let (entries, snap) = build_menu(&self.ctl);
         self.menu = Some(ConsoleMenu::from_core(entries, snap));
@@ -335,6 +370,7 @@ impl App {
         match menu.chosen() {
             Action::Quit => self.request_quit(),
             Action::SignIn => self.begin_sign_in(),
+            Action::About => self.about = Some(AboutBox::new()),
             action => {
                 self.ctl.apply(action);
             }
@@ -380,6 +416,9 @@ impl App {
     /// arrives constantly and must not cause redraws).
     fn on_mouse(&mut self, m: MouseEvent) -> bool {
         let (x, y) = (m.column, m.row);
+        if self.about.is_some() {
+            return false; // the overlay is keyboard-only
+        }
         if let Some(menu) = self.menu.as_mut() {
             if let MouseEventKind::Down(MouseButton::Left | MouseButton::Right) = m.kind {
                 match menu.line_at(self.menu_rect, x, y) {
@@ -458,12 +497,14 @@ mod tests {
         let mut a = App {
             ctl,
             store: Box::new(NoStore),
-            glyphs: Glyphs { unicode: true, colors: crate::tui::color::ColorMode::True },
+            glyphs: Glyphs { unicode: true, colors: crate::tui::color::ColorMode::True, pal: &usage_core::layout::DARK },
             menu: None,
+            about: None,
             drag: None,
             box_rect: Rect::default(),
             menu_rect: Rect::default(),
             term: (100, 30),
+            system_dark: true,
             quit: false,
             want_sign_in: false,
         };
@@ -677,5 +718,105 @@ mod tests {
         assert!(a.session_to_pick_up().is_none());
         a.on_terminal(key(KeyCode::Char('s')));
         assert!(a.want_sign_in);
+    }
+
+    fn render_app(a: &mut App, w: u16, h: u16) -> ratatui::buffer::Buffer {
+        a.term = (w, h);
+        let mut t = Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        t.draw(|f| a.draw(f)).unwrap();
+        t.backend().buffer().clone()
+    }
+
+    fn all_text(b: &ratatui::buffer::Buffer) -> String {
+        (0..b.area.height).map(|y| (0..b.area.width).map(|x| b[(x, y)].symbol().to_string()).collect::<String>()).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn a_opens_about_and_esc_closes_it_before_quitting() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(dir.path());
+        assert!(a.on_terminal(key(KeyCode::Char('a'))));
+        assert!(a.about.is_some());
+        assert!(all_text(&render_app(&mut a, 100, 30)).contains("About"));
+        // Other keys do nothing while it is open (not even q), Esc closes it.
+        a.on_terminal(key(KeyCode::Char('q')));
+        a.on_terminal(key(KeyCode::Char('s')));
+        assert!(a.about.is_some() && !a.quit && !a.want_sign_in);
+        a.on_terminal(key(KeyCode::Esc));
+        assert!(a.about.is_none() && !a.quit);
+        assert!(!all_text(&render_app(&mut a, 100, 30)).contains("About"));
+        a.on_terminal(key(KeyCode::Esc));
+        assert!(a.quit);
+    }
+
+    #[test]
+    fn the_menu_has_about_and_theme_and_choosing_them_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(dir.path());
+        a.on_terminal(key(KeyCode::Char('m')));
+        let labels: Vec<_> = a.menu.as_ref().unwrap().entries.iter().map(|e| e.label.clone()).collect();
+        for want in ["Theme", "Match system", "Dark", "Light", "About…"] {
+            assert!(labels.iter().any(|l| l == want), "{want} in {labels:?}");
+        }
+        a.on_terminal(key(KeyCode::Esc));
+        let pick = |a: &mut App, label: &str| {
+            a.on_terminal(key(KeyCode::Char('m')));
+            for _ in 0..40 {
+                let m = a.menu.as_ref().unwrap();
+                if m.entries[m.selected].label == label {
+                    break;
+                }
+                a.on_terminal(key(KeyCode::Down));
+            }
+            a.on_terminal(key(KeyCode::Enter));
+        };
+        pick(&mut a, "Light");
+        assert_eq!(a.ctl.settings.theme, usage_core::settings::Theme::Light);
+        assert_eq!(Settings::load(dir.path()).theme, usage_core::settings::Theme::Light);
+        // The next draw is light: the box background is the light palette's.
+        let b = render_app(&mut a, 100, 30);
+        let r = a.box_rect;
+        assert_eq!(b[(r.x + 1, r.y + 1)].bg, a.glyphs.color(usage_core::layout::LIGHT.bg));
+        pick(&mut a, "Dark");
+        let b = render_app(&mut a, 100, 30);
+        assert_eq!(b[(r.x + 1, r.y + 1)].bg, a.glyphs.color(usage_core::layout::DARK.bg));
+        pick(&mut a, "About…");
+        assert!(a.about.is_some() && a.menu.is_none());
+    }
+
+    #[test]
+    fn match_system_follows_colorfgbg() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(dir.path());
+        a.system_dark = false;
+        let b = render_app(&mut a, 100, 30);
+        let r = a.box_rect;
+        assert_eq!(b[(r.x + 1, r.y + 1)].bg, a.glyphs.color(usage_core::layout::LIGHT.bg));
+        a.ctl.settings.theme = usage_core::settings::Theme::Dark; // explicit beats the hint
+        let b = render_app(&mut a, 100, 30);
+        assert_eq!(b[(r.x + 1, r.y + 1)].bg, a.glyphs.color(usage_core::layout::DARK.bg));
+    }
+
+    #[test]
+    fn signed_out_box_has_the_accent_border_and_signed_in_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(dir.path());
+        a.ctl.set_state(AppState::SignedOut);
+        let b = render_app(&mut a, 100, 30);
+        let r = a.box_rect;
+        assert_eq!(b[(r.x, r.y + 1)].fg, a.glyphs.color(usage_core::layout::ACCENT));
+        a.ctl.set_state(AppState::Loading);
+        let b = render_app(&mut a, 100, 30);
+        assert_ne!(b[(r.x, r.y + 1)].fg, a.glyphs.color(usage_core::layout::ACCENT));
+    }
+
+    #[test]
+    fn about_survives_every_small_terminal() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(dir.path());
+        a.on_terminal(key(KeyCode::Char('a')));
+        for (w, h) in [(0, 0), (1, 1), (5, 3), (10, 4), (20, 3), (30, 8), (44, 5), (46, 12), (100, 3)] {
+            render_app(&mut a, w, h);
+        }
     }
 }

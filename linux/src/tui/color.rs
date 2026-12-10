@@ -93,7 +93,7 @@ fn nearest_basic(r: u8, g: u8, b: u8) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use usage_core::layout::{AMBER, BG, DIM, GREEN, RED, TEXT};
+    use usage_core::layout::{AMBER, BG, DIM, GREEN, LIGHT, RED, TEXT};
 
     #[test]
     fn mode_from_the_environment() {
@@ -142,5 +142,18 @@ mod tests {
         // BG is a dark grey-ramp entry, TEXT a light one.
         assert!(matches!(m(BG), Color::Indexed(n) if (232..240).contains(&n)));
         assert!(matches!(m(TEXT), Color::Indexed(n) if n >= 252));
+    }
+
+    #[test]
+    fn the_light_palette_maps_to_white_and_black_on_basic_terminals() {
+        let m = |c| ColorMode::Basic.map(c);
+        assert_eq!(m(LIGHT.bg), Color::White);
+        assert_eq!(m(LIGHT.text), Color::Black);
+        assert_eq!(m(LIGHT.dim), Color::DarkGray);
+        assert_eq!(m(LIGHT.green), Color::Green);
+        assert_eq!(m(LIGHT.red), Color::Red);
+        // 256 colours: a light grey-ramp background, a dark text.
+        assert!(matches!(ColorMode::Indexed.map(LIGHT.bg), Color::Indexed(n) if n >= 252));
+        assert!(matches!(ColorMode::Indexed.map(LIGHT.text), Color::Indexed(n) if (232..240).contains(&n)));
     }
 }

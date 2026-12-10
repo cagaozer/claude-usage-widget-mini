@@ -333,3 +333,20 @@ fn exits_when_its_terminal_disappears() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+#[test]
+fn a_opens_about_and_esc_returns_to_the_box() {
+    use std::io::Write;
+    let mut run = Run::start("");
+    run.wait_for("the box", |t| t.contains("Claude usage"));
+    run._stdin.write_all(b"a").unwrap();
+    run.wait_for("the About overlay", |t| t.contains("About") && t.contains("Esc") && t.contains("check for updates"));
+    // Esc closes the overlay only; the program keeps running and q then quits it.
+    run._stdin.write_all(b"\x1b").unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(run.child.try_wait().unwrap().is_none(), "Esc quit the program instead of closing About");
+    run._stdin.write_all(b"q").unwrap();
+    run.wait_exit(3);
+    assert_restored_at_end(&run.text());
+    run.assert_terminal_settings_unchanged();
+}

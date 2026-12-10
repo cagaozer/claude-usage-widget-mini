@@ -10,7 +10,6 @@ use ratatui::{
     widgets::{Block, Clear, Paragraph},
     Frame,
 };
-use usage_core::layout::{BG, DIM, TEXT};
 use usage_core::menu::{menu_action, Action, MenuEntry, MenuSnapshot, ID_OPACITY};
 use usage_core::settings::OPACITY_CHOICES;
 
@@ -147,10 +146,11 @@ impl ConsoleMenu {
         }
         f.render_widget(Clear, rect);
         let rgb = |c| g.color(c);
+        let (bg, dim, text) = (g.pal.bg, g.pal.dim, g.pal.text);
         let block = Block::bordered()
             .border_set(if g.unicode { ratatui::symbols::border::ROUNDED } else { ratatui::symbols::border::PLAIN })
-            .style(Style::new().bg(rgb(BG)))
-            .border_style(Style::new().fg(rgb(DIM)));
+            .style(Style::new().bg(rgb(bg)))
+            .border_style(Style::new().fg(rgb(dim)));
         let inner = block.inner(rect);
         f.render_widget(block, rect);
         let top = self.top(inner.height as usize);
@@ -162,11 +162,11 @@ impl ConsoleMenu {
             .take(inner.height as usize)
             .map(|(i, e)| {
                 let style = if i == self.selected {
-                    Style::new().fg(rgb(TEXT)).add_modifier(Modifier::REVERSED)
+                    Style::new().fg(rgb(text)).add_modifier(Modifier::REVERSED)
                 } else if e.selectable() {
-                    Style::new().fg(rgb(TEXT))
+                    Style::new().fg(rgb(text))
                 } else {
-                    Style::new().fg(rgb(DIM))
+                    Style::new().fg(rgb(dim))
                 };
                 Line::styled(line_text(e, g), style)
             })
@@ -256,7 +256,7 @@ mod tests {
     fn menu_is_painted_on_the_dark_background() {
         use crate::tui::color::ColorMode;
         let (_d, m) = menu();
-        let g = Glyphs { unicode: true, colors: ColorMode::Basic };
+        let g = Glyphs { unicode: true, colors: ColorMode::Basic, pal: &usage_core::layout::DARK };
         let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 30)).unwrap();
         let rect = Rect::new(5, 2, 24, 12);
         t.draw(|f| m.draw(f, rect, g)).unwrap();
