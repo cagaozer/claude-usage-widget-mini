@@ -159,6 +159,7 @@ version = "0.1.1"
 dependencies = [
  "chrono",
  "crossterm",
+ "dbus",
  "dbus-secret-service",
  "ratatui",
  "serde",

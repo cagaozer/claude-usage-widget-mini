@@ -24,25 +24,43 @@ fn attrs() -> HashMap<&'static str, &'static str> {
     HashMap::from([("service", SERVICE), ("account", ACCOUNT)])
 }
 
-/// Errors from the connection step: no bus, no service, no session — all mean "no keyring".
-fn connect() -> Result<SecretService, SecretError> {
-    SecretService::connect_with_connection_timeout(EncryptionType::Dh, CONNECT_TIMEOUT)
-        .map_err(|_| SecretError::Unavailable)
+/// D-Bus error names meaning there is no session bus or nothing owns the secrets name.
+const NO_SERVICE: [&str; 5] = [
+    "org.freedesktop.DBus.Error.ServiceUnknown",
+    "org.freedesktop.DBus.Error.NameHasNoOwner",
+    "org.freedesktop.DBus.Error.FileNotFound",
+    "org.freedesktop.DBus.Error.NoServer",
+    "org.freedesktop.DBus.Error.Disconnected",
+];
+
+fn is_no_service(e: &Error) -> bool {
+    matches!(e, Error::Dbus(d) if d.name().is_some_and(|n| NO_SERVICE.contains(&n)))
 }
 
-/// Errors after connecting: a refused or dismissed unlock is `Denied`; a missing service
-/// is still `Unavailable`; anything else is reported as-is.
+/// Connect (bus, then `OpenSession`). Only "no bus / no secrets service" is `Unavailable`
+/// (a server: the caller may use the private file). A keyring that is present but fails
+/// (timeout, crypto, activation trouble) is `Other`, so the key is never written to a file
+/// while a keyring exists. The crate reports bus and `OpenSession` failures through the same
+/// call, so they are told apart by D-Bus error name.
+fn connect() -> Result<SecretService, SecretError> {
+    SecretService::connect_with_connection_timeout(EncryptionType::Dh, CONNECT_TIMEOUT).map_err(classify)
+}
+
+/// A refused or dismissed unlock is `Denied`; no bus/service is `Unavailable`; the rest
+/// is reported as-is (the secret itself never appears in these messages).
 fn classify(e: Error) -> SecretError {
     match e {
         Error::Locked | Error::Prompt => SecretError::Denied,
-        Error::Unavailable => SecretError::Unavailable,
+        // A fresh keyring with no `default` alias; never a reason to use a plain file.
+        Error::NoResult => SecretError::Other("the keyring has no default collection".into()),
+        e if is_no_service(&e) => SecretError::Unavailable,
         other => SecretError::Other(other.to_string()),
     }
 }
 
 /// The default collection, unlocked (this shows the desktop's unlock prompt if needed).
 fn open(ss: &SecretService) -> Result<dbus_secret_service::Collection<'_>, SecretError> {
-    let col = ss.get_default_collection().map_err(classify)?;
+    let col = ss.get_default_collection().map_err(classify)?; // NoResult: no default collection
     if col.is_locked().map_err(classify)? {
         col.unlock().map_err(classify)?;
         // Prompt dismissed without an error: still locked means refused.
@@ -89,6 +107,10 @@ mod tests {
     #[test]
     #[ignore]
     fn round_trip_on_session_bus() {
+        // Guard: `cargo test -- --ignored` on a desktop must not write to the real keyring.
+        if std::env::var_os("CUW_KEYRING_TEST").is_none() {
+            return;
+        }
         let b = DbusSecret;
         b.delete().unwrap();
         assert_eq!(b.get().unwrap(), None);
@@ -131,7 +153,23 @@ mod tests {
     fn errors_classify() {
         assert_eq!(classify(Error::Prompt), SecretError::Denied);
         assert_eq!(classify(Error::Locked), SecretError::Denied);
-        assert_eq!(classify(Error::Unavailable), SecretError::Unavailable);
-        assert!(matches!(classify(Error::NoResult), SecretError::Other(_)));
+        assert_eq!(
+            classify(Error::NoResult),
+            SecretError::Other("the keyring has no default collection".into())
+        );
+        let dbus = |name: &str| Error::Dbus(dbus::Error::new_custom(name, "x"));
+        for n in NO_SERVICE {
+            assert_eq!(classify(dbus(n)), SecretError::Unavailable, "{n}");
+        }
+        // A keyring that is there but failing must not look absent.
+        for n in [
+            "org.freedesktop.DBus.Error.NoReply",
+            "org.freedesktop.DBus.Error.Timeout",
+            "org.freedesktop.DBus.Error.AccessDenied",
+        ] {
+            assert!(matches!(classify(dbus(n)), SecretError::Other(_)), "{n}");
+        }
+        let crypto = Error::Crypto("bad".into());
+        assert!(matches!(classify(crypto), SecretError::Other(_)));
     }
 }

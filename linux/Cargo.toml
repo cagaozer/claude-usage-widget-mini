@@ -26,3 +26,4 @@ dbus-secret-service = { version = "4", features = ["crypto-rust"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 tempfile = "3"
+dbus = "0.9"

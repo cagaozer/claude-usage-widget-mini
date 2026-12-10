@@ -156,6 +156,8 @@ impl<B: SecretBackend> SessionStore for LinuxStore<B> {
     fn clear(&self) {
         // Keyring errors are ignored on purpose: with no keyring (or a locked one) there is
         // nothing we can delete, and signing out must still remove the file copy below.
+        // `SessionStore::clear` cannot report failure, so if the keyring is locked or
+        // failing at sign-out, its copy survives and a later `load` will find it.
         let _ = self.backend.delete();
         if let Some(p) = self.file_path() {
             let _ = std::fs::remove_file(p);
@@ -319,6 +321,14 @@ mod tests {
         std::fs::create_dir(tmp.path().join("session.json")).unwrap();
         assert!(st.save(&session("k")).is_err());
         assert!(!tmp.path().join("session.json.tmp").exists());
+    }
+
+    #[test]
+    fn clear_removes_file_even_if_keyring_denies() {
+        let (tmp, st) = store(FakeSecret::failing(SecretError::Denied));
+        std::fs::write(tmp.path().join("session.json"), stored_json("B", 2)).unwrap();
+        st.clear();
+        assert!(!tmp.path().join("session.json").exists());
     }
 
     #[test]
