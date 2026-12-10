@@ -341,7 +341,7 @@ mod tests {
 
     fn rendered(s: &Screen, w: u16, h: u16) -> String {
         let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
-        t.draw(|f| s.draw(f, Glyphs { unicode: true })).unwrap();
+        t.draw(|f| s.draw(f, Glyphs { unicode: true, colors: crate::tui::color::ColorMode::True })).unwrap();
         let b = t.backend().buffer();
         (0..h).map(|y| (0..w).map(|x| b[(x, y)].symbol()).collect::<String>().trim_end().to_string()).collect::<Vec<_>>().join("\n")
     }
@@ -368,7 +368,7 @@ mod tests {
         let mut s = Screen::default();
         s.on_paste("abc");
         let mut t = Terminal::new(TestBackend::new(110, 8)).unwrap();
-        t.draw(|f| s.draw(f, Glyphs { unicode: false })).unwrap();
+        t.draw(|f| s.draw(f, Glyphs { unicode: false, colors: crate::tui::color::ColorMode::True })).unwrap();
         let b = t.backend().buffer();
         let row: String = (0..110).map(|x| b[(x, 4)].symbol()).collect();
         assert!(row.starts_with("Key: ***") && !row.contains('•'), "{row}");

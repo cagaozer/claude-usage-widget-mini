@@ -421,7 +421,7 @@ mod tests {
         let ctl = Controller::new(dir.to_path_buf(), Settings::default(), Box::new(NoStore), Arc::new(|_, _| {}));
         let mut a = App {
             ctl,
-            glyphs: Glyphs { unicode: true },
+            glyphs: Glyphs { unicode: true, colors: crate::tui::color::ColorMode::True },
             menu: None,
             drag: None,
             box_rect: Rect::default(),

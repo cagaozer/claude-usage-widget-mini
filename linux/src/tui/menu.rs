@@ -5,12 +5,12 @@
 
 use ratatui::{
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::Line,
     widgets::{Block, Clear, Paragraph},
     Frame,
 };
-use usage_core::layout::{DIM, TEXT};
+use usage_core::layout::{BG, DIM, TEXT};
 use usage_core::menu::{menu_action, Action, MenuEntry, MenuSnapshot, ID_OPACITY};
 use usage_core::settings::OPACITY_CHOICES;
 
@@ -146,9 +146,10 @@ impl ConsoleMenu {
             return;
         }
         f.render_widget(Clear, rect);
-        let rgb = |(r, g, b): (u8, u8, u8)| Color::Rgb(r, g, b);
+        let rgb = |c| g.color(c);
         let block = Block::bordered()
             .border_set(if g.unicode { ratatui::symbols::border::ROUNDED } else { ratatui::symbols::border::PLAIN })
+            .style(Style::new().bg(rgb(BG)))
             .border_style(Style::new().fg(rgb(DIM)));
         let inner = block.inner(rect);
         f.render_widget(block, rect);
@@ -249,5 +250,21 @@ mod tests {
         assert!(m.select(two_min));
         assert_eq!(m.chosen(), Action::Interval(120));
         assert!(!m.select(0 /* "Refresh now" is disabled */));
+    }
+
+    #[test]
+    fn menu_is_painted_on_the_dark_background() {
+        use crate::tui::color::ColorMode;
+        let (_d, m) = menu();
+        let g = Glyphs { unicode: true, colors: ColorMode::Basic };
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 30)).unwrap();
+        let rect = Rect::new(5, 2, 24, 12);
+        t.draw(|f| m.draw(f, rect, g)).unwrap();
+        let b = t.backend().buffer();
+        for y in rect.y..rect.bottom() {
+            for x in rect.x..rect.right() {
+                assert_eq!(b[(x, y)].bg, ratatui::style::Color::Black, "cell {x},{y}");
+            }
+        }
     }
 }

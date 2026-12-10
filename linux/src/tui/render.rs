@@ -9,13 +9,13 @@ use ratatui::{
     widgets::{Block, Paragraph, Wrap},
     Frame,
 };
-use usage_core::layout::{level_color, Rgb, DIM, TEXT};
+use usage_core::layout::{level_color, Rgb, BG, DIM, TEXT};
+
+use super::color::ColorMode;
 use usage_core::view::{Row, Status, ViewModel, MSG_SIGNED_OUT};
 
 /// Preferred box width in columns.
 pub const BOX_W: u16 = 44;
-/// Below this width the box is best-effort: lines are clipped, not reflowed.
-pub const MIN_W: u16 = 24;
 
 const LABEL_W: u16 = 9;
 const PCT_W: u16 = 4;
@@ -29,10 +29,11 @@ const FIXED_NO_REMAIN: u16 = 1 + LABEL_W + 1 + 1 + PCT_W + 1;
 /// Console text overrides the shared signed-out copy ("click" makes no sense here).
 const MSG_SIGNED_OUT_TUI: &str = "Signed out — press s to sign in";
 
-/// Whether the terminal can show the box-drawing and block characters.
+/// What the terminal can show: the box-drawing and block characters, and how many colours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Glyphs {
     pub unicode: bool,
+    pub colors: ColorMode,
 }
 
 impl Glyphs {
@@ -41,7 +42,7 @@ impl Glyphs {
         let vars: Vec<Option<String>> =
             ["LC_ALL", "LC_CTYPE", "LANG"].iter().map(|k| std::env::var(k).ok()).collect();
         let refs: Vec<Option<&str>> = vars.iter().map(|v| v.as_deref()).collect();
-        Glyphs::from_vars(&refs)
+        Glyphs { colors: ColorMode::detect(), ..Glyphs::from_vars(&refs) }
     }
 
     /// The decision, from the locale variables in precedence order.
@@ -55,7 +56,12 @@ impl Glyphs {
                 v.contains("utf-8") || v.contains("utf8")
             })
             .unwrap_or(false);
-        Glyphs { unicode }
+        Glyphs { unicode, colors: ColorMode::True }
+    }
+
+    /// A palette colour as this terminal shows it.
+    pub fn color(self, c: Rgb) -> Color {
+        self.colors.map(c)
     }
 
     fn border(self) -> border::Set {
@@ -97,10 +103,6 @@ impl Glyphs {
     }
 }
 
-fn color((r, g, b): Rgb) -> Color {
-    Color::Rgb(r, g, b)
-}
-
 /// Box height for what is shown: rows + note + 2 borders; messages get 2 lines.
 pub fn box_height(v: &ViewModel) -> u16 {
     let inner = match v {
@@ -125,16 +127,17 @@ pub fn draw(f: &mut Frame, area: Rect, v: &ViewModel, g: Glyphs) {
     let frame_color = if stale { DIM } else { TEXT };
     let block = Block::bordered()
         .border_set(g.border())
-        .border_style(Style::new().fg(color(DIM)))
+        .style(Style::new().bg(g.color(BG)))
+        .border_style(Style::new().fg(g.color(DIM)))
         .title(format!("{} Claude usage ", if g.unicode { "─" } else { "-" }))
-        .title_style(Style::new().fg(color(frame_color)));
+        .title_style(Style::new().fg(g.color(frame_color)));
     let inner = block.inner(area);
     f.render_widget(block, area);
 
     // The close mark sits in the top border, one cell in from the corner.
     let (cx, cy) = close_cell(area);
     if area.width >= 20 {
-        f.buffer_mut().set_stringn(cx - 1, cy, format!(" {} ", g.close()), 3, Style::new().fg(color(DIM)));
+        f.buffer_mut().set_stringn(cx - 1, cy, format!(" {} ", g.close()), 3, Style::new().fg(g.color(DIM)));
     }
     if inner.is_empty() {
         return;
@@ -144,7 +147,7 @@ pub fn draw(f: &mut Frame, area: Rect, v: &ViewModel, g: Glyphs) {
         ViewModel::Message(m) => {
             let m = if m == MSG_SIGNED_OUT { MSG_SIGNED_OUT_TUI } else { m.as_str() };
             let p = Paragraph::new(Line::raw(g.text(m)))
-                .style(Style::new().fg(color(TEXT)))
+                .style(Style::new().fg(g.color(TEXT)))
                 .wrap(Wrap { trim: true });
             f.render_widget(p, Rect { x: inner.x + 1, width: inner.width.saturating_sub(1), ..inner });
         }
@@ -162,7 +165,7 @@ pub fn draw(f: &mut Frame, area: Rect, v: &ViewModel, g: Glyphs) {
                 let y = inner.y + rows.len() as u16;
                 if y < inner.bottom() {
                     let w = inner.width.saturating_sub(1) as usize;
-                    f.buffer_mut().set_stringn(inner.x + 1, y, g.text(n), w, Style::new().fg(color(DIM)));
+                    f.buffer_mut().set_stringn(inner.x + 1, y, g.text(n), w, Style::new().fg(g.color(DIM)));
                 }
             }
         }
@@ -182,9 +185,9 @@ fn remain_width(rows: &[Row], inner_w: u16, g: Glyphs) -> u16 {
 }
 
 fn draw_row(f: &mut Frame, inner: Rect, y: u16, r: &Row, stale: bool, g: Glyphs, remain_w: u16) {
-    let text_style = Style::new().fg(color(if stale { DIM } else { TEXT }));
-    let dim_style = Style::new().fg(color(DIM));
-    let bar_style = Style::new().fg(color(level_color(r.level, stale)));
+    let text_style = Style::new().fg(g.color(if stale { DIM } else { TEXT }));
+    let dim_style = Style::new().fg(g.color(DIM));
+    let bar_style = Style::new().fg(g.color(level_color(r.level, stale)));
     let track_style = dim_style;
 
     let with_remain = remain_w > 0;
@@ -224,8 +227,8 @@ mod tests {
     use usage_core::layout::{DIM, RED};
     use usage_core::view::{Row, Status, ViewModel, MSG_OFFLINE, MSG_SIGNED_OUT};
 
-    const U: Glyphs = Glyphs { unicode: true };
-    const A: Glyphs = Glyphs { unicode: false };
+    const U: Glyphs = Glyphs { unicode: true, colors: ColorMode::True };
+    const A: Glyphs = Glyphs { unicode: false, colors: ColorMode::True };
 
     fn row(label: &str, pct: f64, remaining: &str, level: Level) -> Row {
         Row {
@@ -399,6 +402,26 @@ mod tests {
             for v in [data(false, 39.0), data(true, 92.0), ViewModel::Message(MSG_SIGNED_OUT.into())] {
                 println!("{}\n", text(&render(&v, g, BOX_W, box_height(&v))));
             }
+        }
+    }
+
+    #[test]
+    fn the_box_is_painted_on_the_dark_background() {
+        let v = data(false, 39.0);
+        for (mode, bg) in [
+            (ColorMode::True, Color::Rgb(0x1F, 0x1F, 0x1E)),
+            (ColorMode::Indexed, ColorMode::Indexed.map(BG)),
+            (ColorMode::Basic, Color::Black),
+        ] {
+            let g = Glyphs { unicode: true, colors: mode };
+            let b = render(&v, g, BOX_W, box_height(&v));
+            for y in 0..b.area.height {
+                for x in 0..b.area.width {
+                    assert_eq!(b[(x, y)].bg, bg, "{mode:?} cell {x},{y} has no background");
+                }
+            }
+            // Text and bars use the mapped colours too.
+            assert_eq!(b[(2, 1)].fg, mode.map(TEXT));
         }
     }
 
