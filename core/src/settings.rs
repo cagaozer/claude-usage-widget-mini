@@ -11,6 +11,19 @@ pub const INTERVAL_CHOICES: [u32; 4] = [30, 60, 120, 300];
 pub const MIN_INTERVAL_SECS: u32 = 30;
 const FILE: &str = "settings.json";
 
+/// Which colours the widget uses. `System` follows the desktop's light/dark setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+/// The theme choices in menu order.
+pub const THEME_CHOICES: [Theme; 3] = [Theme::System, Theme::Dark, Theme::Light];
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -18,11 +31,12 @@ pub struct Settings {
     pub interval_secs: u32,
     pub pos: Option<(i32, i32)>,
     pub org_id: Option<String>,
+    pub theme: Theme,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { opacity_pct: 100, interval_secs: 60, pos: None, org_id: None }
+        Settings { opacity_pct: 100, interval_secs: 60, pos: None, org_id: None, theme: Theme::System }
     }
 }
 
@@ -61,9 +75,22 @@ mod tests {
     #[test]
     fn settings_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
-        let s = Settings { opacity_pct: 85, interval_secs: 120, pos: Some((10, -20)), org_id: Some("abc".into()) };
+        let s = Settings { opacity_pct: 85, interval_secs: 120, pos: Some((10, -20)), org_id: Some("abc".into()), theme: Theme::Light };
         s.save(dir.path()).unwrap();
         assert_eq!(Settings::load(dir.path()), s);
+    }
+
+    #[test]
+    fn old_file_without_theme_loads_as_system() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"), r#"{"interval_secs":120,"opacity_pct":85}"#).unwrap();
+        assert_eq!(Settings::load(dir.path()).theme, Theme::System);
+    }
+
+    #[test]
+    fn theme_serializes_lowercase() {
+        assert_eq!(serde_json::to_string(&Theme::Light).unwrap(), "\"light\"");
+        assert_eq!(serde_json::from_str::<Theme>("\"dark\"").unwrap(), Theme::Dark);
     }
 
     #[test]

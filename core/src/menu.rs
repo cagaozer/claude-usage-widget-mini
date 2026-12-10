@@ -4,16 +4,18 @@
 //! items and maps the clicked item's id back through `menu_action`.
 
 use crate::controller::Controller;
-use crate::settings::{INTERVAL_CHOICES, OPACITY_CHOICES};
+use crate::settings::{Theme, INTERVAL_CHOICES, OPACITY_CHOICES, THEME_CHOICES};
 
 // Command ids. Submenu items use base + index (e.g. ID_INTERVAL + 2 = third interval).
 pub const ID_REFRESH: usize = 100;
 pub const ID_INTERVAL: usize = 110;
 pub const ID_OPACITY: usize = 120;
+pub const ID_THEME: usize = 130;
 pub const ID_ORG: usize = 200;
 pub const ID_SIGN_OUT: usize = 300;
 pub const ID_QUIT: usize = 301;
 pub const ID_SIGN_IN: usize = 302;
+pub const ID_ABOUT: usize = 303;
 
 /// What a menu click means.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,9 +24,12 @@ pub enum Action {
     Refresh,
     Interval(u32),
     Opacity(u8),
+    Theme(Theme),
     Org(String),
     SignOut,
     SignIn,
+    /// Show the About box (platform UI, like `SignIn`).
+    About,
     Quit,
 }
 
@@ -58,17 +63,19 @@ pub fn menu_action(id: usize, snap: &MenuSnapshot) -> Action {
         ID_REFRESH => Action::Refresh,
         ID_SIGN_OUT => Action::SignOut,
         ID_SIGN_IN => Action::SignIn,
+        ID_ABOUT => Action::About,
         ID_QUIT => Action::Quit,
         _ if in_range(ID_INTERVAL, INTERVAL_CHOICES.len()) => Action::Interval(INTERVAL_CHOICES[id - ID_INTERVAL]),
         _ if in_range(ID_OPACITY, OPACITY_CHOICES.len()) => Action::Opacity(OPACITY_CHOICES[id - ID_OPACITY]),
+        _ if in_range(ID_THEME, THEME_CHOICES.len()) => Action::Theme(THEME_CHOICES[id - ID_THEME]),
         _ if in_range(ID_ORG, snap.orgs.len()) => Action::Org(snap.orgs[id - ID_ORG].clone()),
         _ => Action::None,
     }
 }
 
 /// Build the menu for the controller's current state:
-/// Refresh now · Refresh every ▸ · Opacity ▸ · Organization ▸ (only with > 1 org) ·
-/// separator · Sign out / Sign in · Quit.
+/// Refresh now · Refresh every ▸ · Opacity ▸ · Theme ▸ · Organization ▸ (only with > 1 org) ·
+/// separator · About… · Sign out / Sign in · Quit.
 pub fn build_menu(c: &Controller) -> (Vec<MenuEntry>, MenuSnapshot) {
     let item = |id: usize, label: &str, checked: bool, enabled: bool| MenuItem {
         id,
@@ -97,6 +104,20 @@ pub fn build_menu(c: &Controller) -> (Vec<MenuEntry>, MenuSnapshot) {
         .collect();
     entries.push(MenuEntry::Submenu("Opacity".into(), opacities));
 
+    let themes = THEME_CHOICES
+        .iter()
+        .enumerate()
+        .map(|(i, &t)| {
+            let label = match t {
+                Theme::System => "Match system",
+                Theme::Dark => "Dark",
+                Theme::Light => "Light",
+            };
+            item(ID_THEME + i, label, c.settings.theme == t, true)
+        })
+        .collect();
+    entries.push(MenuEntry::Submenu("Theme".into(), themes));
+
     if c.orgs.len() > 1 {
         let orgs = c
             .orgs
@@ -109,6 +130,7 @@ pub fn build_menu(c: &Controller) -> (Vec<MenuEntry>, MenuSnapshot) {
     }
 
     entries.push(MenuEntry::Separator);
+    entries.push(MenuEntry::Item(item(ID_ABOUT, "About…", false, true)));
     if signed_in || c.session.is_some() {
         entries.push(MenuEntry::Item(item(ID_SIGN_OUT, "Sign out", false, true)));
     } else {
@@ -136,6 +158,11 @@ mod tests {
         assert_eq!(menu_action(ID_OPACITY + 3, &snap), Action::Opacity(OPACITY_CHOICES[3]));
         assert_eq!(menu_action(ID_REFRESH, &snap), Action::Refresh);
         assert_eq!(menu_action(ID_QUIT, &snap), Action::Quit);
+        assert_eq!(menu_action(ID_ABOUT, &snap), Action::About);
+        assert_eq!(menu_action(ID_THEME, &snap), Action::Theme(Theme::System));
+        assert_eq!(menu_action(ID_THEME + 1, &snap), Action::Theme(Theme::Dark));
+        assert_eq!(menu_action(ID_THEME + 2, &snap), Action::Theme(Theme::Light));
+        assert_eq!(menu_action(ID_THEME + 3, &snap), Action::None);
         assert_eq!(menu_action(0, &snap), Action::None);
     }
 
@@ -166,7 +193,7 @@ mod tests {
         c.current_org = Some("u2".into());
 
         let (entries, snap) = build_menu(&c);
-        assert_eq!(entries.len(), 7);
+        assert_eq!(entries.len(), 9);
         let refresh = item(&entries[0]);
         assert_eq!((refresh.label.as_str(), refresh.enabled, refresh.id), ("Refresh now", true, ID_REFRESH));
         assert_eq!(
@@ -177,11 +204,16 @@ mod tests {
             submenu(&entries[2]),
             ("Opacity", vec![("100%", true), ("85%", false), ("70%", false), ("50%", false)])
         );
-        assert_eq!(submenu(&entries[3]), ("Organization", vec![("Personal", false), ("Work", true)]));
-        assert!(matches!(entries[4], MenuEntry::Separator));
-        assert_eq!(item(&entries[5]).label, "Sign out");
-        assert_eq!(item(&entries[5]).id, ID_SIGN_OUT);
-        assert_eq!(item(&entries[6]).label, "Quit");
+        assert_eq!(
+            submenu(&entries[3]),
+            ("Theme", vec![("Match system", true), ("Dark", false), ("Light", false)])
+        );
+        assert_eq!(submenu(&entries[4]), ("Organization", vec![("Personal", false), ("Work", true)]));
+        assert!(matches!(entries[5], MenuEntry::Separator));
+        assert_eq!((item(&entries[6]).label.as_str(), item(&entries[6]).id), ("About…", ID_ABOUT));
+        assert_eq!(item(&entries[7]).label, "Sign out");
+        assert_eq!(item(&entries[7]).id, ID_SIGN_OUT);
+        assert_eq!(item(&entries[8]).label, "Quit");
         assert_eq!(snap.orgs, vec!["u1".to_string(), "u2".to_string()]);
     }
 
@@ -190,11 +222,20 @@ mod tests {
         let (_dir, mut c) = controller();
         c.orgs = vec![Org { uuid: "u1".into(), name: "Personal".into() }];
         let (entries, snap) = build_menu(&c);
-        assert_eq!(entries.len(), 6);
+        assert_eq!(entries.len(), 8);
         assert!(!item(&entries[0]).enabled);
         assert!(entries.iter().all(|e| !matches!(e, MenuEntry::Submenu(t, _) if t == "Organization")));
-        assert_eq!(item(&entries[4]).label, "Sign in");
-        assert_eq!(item(&entries[4]).id, ID_SIGN_IN);
+        assert_eq!(item(&entries[5]).label, "About…");
+        assert_eq!(item(&entries[6]).label, "Sign in");
+        assert_eq!(item(&entries[6]).id, ID_SIGN_IN);
         assert!(snap.orgs.is_empty());
+    }
+
+    #[test]
+    fn theme_submenu_checks_current_choice() {
+        let (_dir, mut c) = controller();
+        let _ = c.apply(Action::Theme(Theme::Light));
+        let (entries, _) = build_menu(&c);
+        assert_eq!(submenu(&entries[3]).1, vec![("Match system", false), ("Dark", false), ("Light", true)]);
     }
 }

@@ -47,6 +47,12 @@ pub const MSG_SIGNED_OUT: &str = "Signed out — click to sign in";
 pub const MSG_FORMAT: &str = "Usage format changed — check for an update";
 pub const MSG_NO_LIMITS: &str = "No usage limits on this plan";
 
+/// Whether the face should draw the call-to-action look (accent border and message):
+/// only when signed out. Kept apart from `ViewModel` so faces that don't care are untouched.
+pub fn attention(state: &AppState) -> bool {
+    matches!(state, AppState::SignedOut)
+}
+
 pub fn build_view(state: &AppState, now: DateTime<Utc>) -> ViewModel {
     let message = |m: &str| ViewModel::Message(m.to_string());
     match state {
@@ -131,6 +137,14 @@ mod tests {
                 assert_eq!(note, None);
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_signed_out_needs_attention() {
+        assert!(attention(&AppState::SignedOut));
+        for s in [AppState::SigningIn, AppState::Loading, AppState::NoLimits, AppState::FormatChanged, AppState::Offline, data(false, 1.0), data(true, 1.0)] {
+            assert!(!attention(&s), "{s:?}");
         }
     }
 

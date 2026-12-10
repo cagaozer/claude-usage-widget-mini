@@ -5,12 +5,14 @@
 //! macOS front ends and tested on both: parsing claude.ai's usage response, polling it on
 //! a background thread, turning state into what the widget draws, and settings.
 
+pub mod about;
 pub mod fetcher;
 pub mod format;
 pub mod geometry;
 pub mod session;
 pub mod settings;
 pub mod source;
+pub mod update;
 pub mod usage;
 pub mod view;
 pub mod controller;

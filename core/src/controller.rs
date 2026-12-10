@@ -158,7 +158,7 @@ impl Controller {
         }
     }
 
-    /// Apply a menu action. `SignIn` and `Quit` need platform UI and are handled by the
+    /// Apply a menu action. `SignIn`, `About` and `Quit` need platform UI and are handled by the
     /// caller; here they do nothing.
     pub fn apply(&mut self, action: Action) -> Vec<Effect> {
         match action {
@@ -177,6 +177,11 @@ impl Controller {
                 self.save_settings();
                 vec![Effect::Opacity(pct)]
             }
+            Action::Theme(theme) => {
+                self.settings.theme = theme;
+                self.save_settings();
+                vec![Effect::Relayout]
+            }
             Action::Org(id) => {
                 self.settings.org_id = Some(id.clone());
                 self.current_org = Some(id.clone());
@@ -190,7 +195,7 @@ impl Controller {
                 fx.push(Effect::SignInCleanup);
                 fx
             }
-            Action::None | Action::SignIn | Action::Quit => Vec::new(),
+            Action::None | Action::SignIn | Action::About | Action::Quit => Vec::new(),
         }
     }
 
@@ -344,6 +349,20 @@ pub(crate) mod tests {
         let fx = c.apply(Action::Opacity(70));
         assert_eq!(fx, vec![Effect::Opacity(70)]);
         assert_eq!(Settings::load(d.path()).opacity_pct, 70);
+    }
+
+    #[test]
+    fn theme_action_saves_and_relayouts() {
+        let (d, mut c) = controller();
+        let fx = c.apply(Action::Theme(crate::settings::Theme::Light));
+        assert_eq!(fx, vec![Effect::Relayout]);
+        assert_eq!(Settings::load(d.path()).theme, crate::settings::Theme::Light);
+    }
+
+    #[test]
+    fn about_action_does_nothing_here() {
+        let (_d, mut c) = controller();
+        assert!(c.apply(Action::About).is_empty());
     }
 
     #[test]
