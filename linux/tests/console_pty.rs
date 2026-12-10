@@ -214,9 +214,15 @@ fn esc_leaves_the_sign_in_screen_for_the_box_and_q_quits_cleanly() {
     use std::io::Write;
     let mut run = Run::start("");
     open_sign_in(&mut run);
-    let before = run.text().len();
+    let before = run.out.lock().unwrap().len(); // bytes, not chars: the text is lossy-decoded
     run._stdin.write_all(b"\x1b").unwrap();
-    run.wait_for("the box again", |t| t[before..].contains("Claude usage"));
+    let since = |run: &Run| String::from_utf8_lossy(&run.out.lock().unwrap()[before..]).into_owned();
+    let end = Instant::now() + Duration::from_secs(10);
+    while !since(&run).contains("Claude usage") {
+        assert!(Instant::now() < end, "box did not come back: {:?}", since(&run));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(since(&run).contains(PASTE_OFF), "bracketed paste left on after Esc");
     run._stdin.write_all(b"q").unwrap();
     run.wait_exit(3);
     assert_restored_at_end(&run.text());

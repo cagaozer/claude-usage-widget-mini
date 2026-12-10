@@ -34,15 +34,23 @@ const TICK: Duration = Duration::from_millis(100);
 /// (empty, or containing whitespace or control characters, which no key does).
 pub fn normalize(input: &str) -> Option<String> {
     let mut s = input.trim();
-    if let Some(i) = s.find("sessionKey=") {
-        s = &s[i + "sessionKey=".len()..];
-        s = s.split(';').next().unwrap_or("");
+    if s.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("cookie:")) {
+        s = s[7..].trim();
     }
-    let s = s.trim().trim_matches(|c| c == '"' || c == '\'').trim();
-    if s.is_empty() || s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    let value = if s.contains('=') {
+        // Cookies: the first one named exactly `sessionKey` (not `xsessionKey`).
+        s.split(';').find_map(|piece| {
+            let (name, value) = piece.split_once('=')?;
+            (name.trim() == "sessionKey").then_some(value)
+        })?
+    } else {
+        s.split(';').next().unwrap_or("")
+    };
+    let v = value.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    if v.is_empty() || v.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return None;
     }
-    Some(s.to_string())
+    Some(v.to_string())
 }
 
 /// Ask claude.ai (through `src`) whether the key works, with the message to show if not.
@@ -57,13 +65,25 @@ pub fn check(_key: &str, src: &mut dyn UsageSource) -> Result<(), String> {
 }
 
 /// What a key press or paste asks of the loop.
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq)]
 enum Step {
     Stay,
     Cancel,
     /// Quit the whole program (Ctrl+C).
     Quit,
     Submit(String),
+}
+
+/// Never prints the key (a failing assert must not either).
+impl std::fmt::Debug for Step {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Step::Stay => f.write_str("Stay"),
+            Step::Cancel => f.write_str("Cancel"),
+            Step::Quit => f.write_str("Quit"),
+            Step::Submit(_) => f.write_str("Submit(<redacted>)"),
+        }
+    }
 }
 
 /// The screen's state: what was typed (kept out of every output but as bullets) and the
@@ -262,6 +282,13 @@ mod tests {
         assert_eq!(normalize("sessionKey=sk-ant-sid01-abc"), bare);
         assert_eq!(normalize("Cookie: a=1; sessionKey=sk-ant-sid01-abc; b=2"), bare);
         assert_eq!(normalize("sessionKey=\"sk-ant-sid01-abc\";"), bare);
+        assert_eq!(normalize("xsessionKey=bad; sessionKey=good"), Some("good".into()));
+        assert_eq!(normalize("a_sessionKey=x; sessionKey=y"), Some("y".into()));
+        assert_eq!(normalize("Cookie: foo_sessionKey=zzz; sessionKey=real"), Some("real".into()));
+        assert_eq!(normalize("cookie:\tsessionKey=v"), Some("v".into()));
+        assert_eq!(normalize("sessionKey=v\r\n"), Some("v".into()));
+        assert_eq!(normalize("Cookie: a=1; xsessionKey=2"), None);
+        assert_eq!(normalize("a=1"), None);
         assert_eq!(normalize(""), None);
         assert_eq!(normalize("   "), None);
         assert_eq!(normalize("sessionKey="), None);
@@ -316,6 +343,17 @@ mod tests {
         let out = rendered(&s, 110, 10);
         assert!(out.contains("Key: ••••••••••••••\n"), "{out}");
         assert!(!out.contains("SECRET") && !out.contains("sk-ant"));
+    }
+
+    #[test]
+    fn ascii_terminals_get_asterisks() {
+        let mut s = Screen::default();
+        s.on_paste("abc");
+        let mut t = Terminal::new(TestBackend::new(110, 8)).unwrap();
+        t.draw(|f| s.draw(f, Glyphs { unicode: false })).unwrap();
+        let b = t.backend().buffer();
+        let row: String = (0..110).map(|x| b[(x, 4)].symbol()).collect();
+        assert!(row.starts_with("Key: ***") && !row.contains('•'), "{row}");
     }
 
     #[test]
