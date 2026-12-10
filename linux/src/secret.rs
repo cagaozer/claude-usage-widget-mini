@@ -3,6 +3,8 @@
 //! One item holds the JSON of a [`crate::store::Stored`]; the secret is never logged.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::path::Path;
 use std::time::Duration;
 
 use dbus_secret_service::{EncryptionType, Error, SecretService};
@@ -37,12 +39,25 @@ fn is_no_service(e: &Error) -> bool {
     matches!(e, Error::Dbus(d) if d.name().is_some_and(|n| NO_SERVICE.contains(&n)))
 }
 
-/// Connect (bus, then `OpenSession`). Only "no bus / no secrets service" is `Unavailable`
+/// Whether there is any session bus to talk to: an explicit address, or the per-user socket
+/// libdbus would try. Without either, libdbus would fall back to autolaunch (spawning a
+/// dbus-daemon, with no timeout), which is never what a headless server wants.
+fn bus_address_present(env_addr: Option<&OsStr>, runtime_dir: Option<&Path>) -> bool {
+    env_addr.is_some_and(|a| !a.is_empty()) || runtime_dir.is_some_and(|d| d.join("bus").exists())
+}
+
+/// Connect (bus, then `OpenSession`). With no bus address at all this is `Unavailable`
+/// without calling the crate (see [`bus_address_present`]). Only "no bus / no secrets service" is `Unavailable`
 /// (a server: the caller may use the private file). A keyring that is present but fails
 /// (timeout, crypto, activation trouble) is `Other`, so the key is never written to a file
 /// while a keyring exists. The crate reports bus and `OpenSession` failures through the same
 /// call, so they are told apart by D-Bus error name.
 fn connect() -> Result<SecretService, SecretError> {
+    let addr = std::env::var_os("DBUS_SESSION_BUS_ADDRESS");
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+    if !bus_address_present(addr.as_deref(), runtime.as_deref().map(Path::new)) {
+        return Err(SecretError::Unavailable);
+    }
     SecretService::connect_with_connection_timeout(EncryptionType::Dh, CONNECT_TIMEOUT).map_err(classify)
 }
 
@@ -147,6 +162,49 @@ mod tests {
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
         assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+    }
+
+    /// Child-process body for `no_address_is_unavailable`; inert unless launched by it.
+    #[test]
+    #[ignore]
+    fn no_address_probe() {
+        if std::env::var_os("CUW_NO_ADDR_PROBE").is_none() {
+            return;
+        }
+        assert_eq!(DbusSecret.get(), Err(SecretError::Unavailable));
+        assert_eq!(DbusSecret.set("x"), Err(SecretError::Unavailable));
+        assert_eq!(DbusSecret.delete(), Err(SecretError::Unavailable));
+    }
+
+    /// No address and no `$XDG_RUNTIME_DIR/bus` (a headless server): `Unavailable`, quickly,
+    /// with no autolaunch. The child sees an empty runtime dir, never the real bus.
+    #[test]
+    fn no_address_is_unavailable() {
+        let rt = tempfile::tempdir().unwrap();
+        let started = std::time::Instant::now();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "secret::tests::no_address_probe"])
+            .env("CUW_NO_ADDR_PROBE", "1")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .env("XDG_RUNTIME_DIR", rt.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn bus_address_detection() {
+        let rt = tempfile::tempdir().unwrap();
+        let none = Some(rt.path());
+        assert!(!bus_address_present(None, None));
+        assert!(!bus_address_present(Some(OsStr::new("")), none));
+        assert!(!bus_address_present(None, none));
+        assert!(bus_address_present(Some(OsStr::new("unix:path=/x")), None));
+        std::fs::write(rt.path().join("bus"), b"").unwrap();
+        assert!(bus_address_present(None, none));
+        assert!(bus_address_present(Some(OsStr::new("")), none));
     }
 
     #[test]
