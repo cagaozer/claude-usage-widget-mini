@@ -125,6 +125,19 @@ mod linux {
         None
     }
 
+    /// Whether a window with this exact title shows up on the X server within `secs`.
+    fn window_titled(display: &str, title: &str, secs: u64) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(secs) {
+            let out = Command::new("xwininfo").args(["-display", display, "-root", "-tree"]).output().unwrap();
+            if String::from_utf8_lossy(&out.stdout).contains(&format!("\"{title}\"")) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    }
+
     fn no_session_file(dir: &Path) {
         assert!(!dir.join("session.json").exists(), "the desktop face wrote a session file");
     }
@@ -287,6 +300,28 @@ mod linux {
         }
         assert!(stray.is_empty(), "WebKit left files behind: {stray:?}");
         println!("ok: sign-in smoke opens a window and quits");
+
+        // The About window opens (no update check, so no network) and quits cleanly.
+        let mut child = env.launch(&["--about-smoke", "--quit-after", "3"]);
+        if have_xwininfo {
+            assert!(window_titled(&env.xvfb.display, "About Claude Usage Widget", 2), "no About window on the X server");
+        }
+        let status = wait_within(&mut child, Duration::from_secs(8)).expect("about smoke did not exit");
+        assert!(status.success(), "about smoke exited with {status}");
+        no_session_file(&env.config_dir());
+        println!("ok: About window opens and quits");
+
+        // A first launch (nothing stored; no keyring or session file in this sandbox) opens
+        // sign-in by itself, on a local page here.
+        if have_xwininfo {
+            let mut child = env.launch(&["--signin-url", "about:blank", "--quit-after", "3"]);
+            assert!(window_titled(&env.xvfb.display, "Sign in to Claude", 2), "a first launch did not open sign-in");
+            assert!(widget_geometry(&env.xvfb.display).is_some(), "the signed-out panel is not visible behind it");
+            let status = wait_within(&mut child, Duration::from_secs(8)).expect("first launch did not exit");
+            assert!(status.success(), "first launch exited with {status}");
+            no_session_file(&env.config_dir());
+            println!("ok: a first launch opens sign-in");
+        }
     }
 }
 

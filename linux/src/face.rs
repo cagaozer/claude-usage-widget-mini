@@ -46,6 +46,8 @@ pub struct Args {
     pub stall_source: bool,
     /// Debug builds only: open the desktop sign-in without touching the stored session.
     pub signin_smoke: bool,
+    /// Debug builds only: demo data with the About window opened (never checks for updates).
+    pub about_smoke: bool,
     /// Debug builds only: load this page in the sign-in window instead of claude.ai.
     pub signin_url: Option<String>,
     pub sign_in: bool,
@@ -56,7 +58,7 @@ pub struct Args {
     pub version: bool,
 }
 
-/// Parse arguments (without the program name). `--demo`, `--stall-source`, `--signin-smoke`, `--signin-url`, `--quit-after` and `--panic-after` are debug-only.
+/// Parse arguments (without the program name). `--demo`, `--stall-source`, `--signin-smoke`, `--about-smoke`, `--signin-url`, `--quit-after` and `--panic-after` are debug-only.
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut out = Args::default();
     let mut it = args.iter();
@@ -71,6 +73,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--demo" if cfg!(debug_assertions) => out.demo = true,
             "--stall-source" if cfg!(debug_assertions) => out.stall_source = true,
             "--signin-smoke" if cfg!(debug_assertions) => out.signin_smoke = true,
+            "--about-smoke" if cfg!(debug_assertions) => out.about_smoke = true,
             "--signin-url" if cfg!(debug_assertions) => {
                 out.signin_url = Some(it.next().ok_or("--signin-url needs a URL")?.clone());
             }
@@ -123,7 +126,7 @@ pub fn gui_args(argv: &[String], debug: bool) -> Vec<String> {
     let mut it = argv.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--demo" | "--stall-source" | "--signin-smoke" => out.push(a.clone()),
+            "--demo" | "--stall-source" | "--signin-smoke" | "--about-smoke" => out.push(a.clone()),
             "--signin-url" | "--quit-after" | "--panic-after" => {
                 out.push(a.clone());
                 out.extend(it.next().cloned());

@@ -109,6 +109,7 @@ fn on_command(id: usize) {
     glib::idle_add_local_once(move || match action {
         Action::Quit => app::quit(),
         Action::SignIn => app::begin_sign_in(),
+        Action::About => app::show_about(),
         action => {
             app::with_app(|a| {
                 let fx = a.ctl.apply(action);

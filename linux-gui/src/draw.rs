@@ -4,7 +4,7 @@
 //! downwards, so the numbers match the other platforms one-to-one; GTK scales them.
 
 use gtk::{cairo, pango};
-use usage_core::layout::{self, level_color, Rgb, CLOSE, COL_BAR, COL_LABEL, COL_PCT, COL_REMAIN, NOTE_H, PAD, ROW_H, W};
+use usage_core::layout::{Palette, Rgb, CLOSE, COL_BAR, COL_LABEL, COL_PCT, COL_REMAIN, NOTE_H, PAD, ROW_H, W};
 use usage_core::view::{Status, ViewModel};
 
 /// The widget's font: the desktop's UI font (Ubuntu or Cantarell), else the default
@@ -115,9 +115,24 @@ fn fill_rect(cr: &cairo::Context, c: Rgb, x: f64, y: f64, w: f64, h: f64) {
     let _ = cr.fill();
 }
 
-/// Paint the whole widget for `v`, `height` logical pixels tall. `rounded` is false when
-/// there is no compositor to make the corners transparent: the panel is then a plain rectangle.
-pub fn paint(cr: &cairo::Context, v: &ViewModel, height: f64, rounded: bool) {
+/// Width in pixels of the call-to-action border.
+const BORDER: f64 = 2.0;
+
+/// How the panel is drawn besides what it shows.
+#[derive(Clone, Copy)]
+pub struct Look<'a> {
+    pub palette: &'a Palette,
+    /// Draw the accent border (signed out).
+    pub attention: bool,
+    /// False when there is no compositor to make the corners transparent: the panel is
+    /// then a plain rectangle.
+    pub rounded: bool,
+}
+
+/// Paint the whole widget for `v`, `height` logical pixels tall.
+pub fn paint(cr: &cairo::Context, v: &ViewModel, height: f64, look: Look) {
+    let Look { palette: pal, attention, rounded } = look;
+    let radius = if rounded { RADIUS } else { 0.0 };
     let w = W as f64;
 
     // Start from a clear surface, then a rounded dark background: the window is
@@ -127,12 +142,20 @@ pub fn paint(cr: &cairo::Context, v: &ViewModel, height: f64, rounded: bool) {
     cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
     let _ = cr.paint();
     cr.restore().ok();
-    set_color(cr, layout::BG);
-    rounded_rect(cr, 0.0, 0.0, w, height, if rounded { RADIUS } else { 0.0 });
+    set_color(cr, pal.bg);
+    rounded_rect(cr, 0.0, 0.0, w, height, radius);
     let _ = cr.fill();
+    if attention {
+        // A border inside the panel's edge: the stroke is centred on a path inset by half its width.
+        set_color(cr, pal.accent);
+        cr.set_line_width(BORDER);
+        let half = BORDER / 2.0;
+        rounded_rect(cr, half, half, w - BORDER, height - BORDER, (radius - half).max(0.0));
+        let _ = cr.stroke();
+    }
 
     let (cl, ct, cw, ch) = close_rect();
-    line(cr, "✕", false, layout::DIM, (cl, cl + cw), ct, ch, Align::Center);
+    line(cr, "✕", false, pal.dim, (cl, cl + cw), ct, ch, Align::Center);
 
     match v {
         ViewModel::Message(m) => {
@@ -146,13 +169,13 @@ pub fn paint(cr: &cairo::Context, v: &ViewModel, height: f64, rounded: bool) {
             // Room for two lines (content_height gives messages two rows); beyond that, cut.
             layout.set_height(-2);
             let th = layout.pixel_size().1 as f64;
-            set_color(cr, layout::TEXT);
+            set_color(cr, pal.text);
             cr.move_to(left, (height - th) / 2.0);
             pangocairo::functions::show_layout(cr, &layout);
         }
         ViewModel::Rows { rows, status, note } => {
             let stale = *status == Status::Stale;
-            let text = if stale { layout::DIM } else { layout::TEXT };
+            let text = if stale { pal.dim } else { pal.text };
             for (i, row) in rows.iter().enumerate() {
                 let top = (PAD + ROW_H * i as i32) as f64;
                 let h = ROW_H as f64;
@@ -161,18 +184,18 @@ pub fn paint(cr: &cairo::Context, v: &ViewModel, height: f64, rounded: bool) {
                 // Bar: a 6 px track, filled up to the usage fraction.
                 let (bl, br) = span(COL_BAR);
                 let mid = top + h / 2.0;
-                fill_rect(cr, layout::TRACK, bl, mid - 3.0, br - bl, 6.0);
+                fill_rect(cr, pal.track, bl, mid - 3.0, br - bl, 6.0);
                 let filled = ((br - bl) * row.fill).round();
                 if filled > 0.0 {
-                    fill_rect(cr, level_color(row.level, stale), bl, mid - 3.0, filled, 6.0);
+                    fill_rect(cr, pal.level(row.level, stale), bl, mid - 3.0, filled, 6.0);
                 }
 
                 line(cr, &row.pct_text, false, text, span(COL_PCT), top, h, Align::Right);
-                line(cr, &row.remaining, false, layout::DIM, span(COL_REMAIN), top, h, Align::Left);
+                line(cr, &row.remaining, false, pal.dim, span(COL_REMAIN), top, h, Align::Left);
             }
             if let Some(n) = note {
                 let top = (PAD + ROW_H * rows.len() as i32) as f64;
-                line(cr, n, false, layout::DIM, (PAD as f64, w - PAD as f64), top, NOTE_H as f64, Align::Left);
+                line(cr, n, false, pal.dim, (PAD as f64, w - PAD as f64), top, NOTE_H as f64, Align::Left);
             }
         }
     }
@@ -182,7 +205,7 @@ pub fn paint(cr: &cairo::Context, v: &ViewModel, height: f64, rounded: bool) {
 mod tests {
     use super::*;
     use chrono::Utc;
-    use usage_core::layout::content_height;
+    use usage_core::layout::{content_height, ACCENT, DARK, LIGHT};
     use usage_core::usage::{Limits, Window};
     use usage_core::view::{build_view, AppState};
 
@@ -231,27 +254,50 @@ mod tests {
         (a as i32 - b as i32).abs() <= 2
     }
 
-    #[test]
-    fn paint_smoke() {
+    fn look(p: &Palette) -> Look<'_> {
+        Look { palette: p, attention: false, rounded: true }
+    }
+
+    fn rows_view() -> ViewModel {
         let win = |u| Window { utilization: u, resets_at: None };
         let limits = Limits { session: win(60.0), weekly: win(10.0), extra: vec![] };
-        let view = build_view(&AppState::Data { limits, stale: false }, Utc::now());
+        build_view(&AppState::Data { limits, stale: false }, Utc::now())
+    }
+
+    #[test]
+    fn paint_smoke() {
+        let view = rows_view();
         let h = content_height(&view);
         let (mut s, cr) = surface(h);
-        paint(&cr, &view, h as f64, true);
+        paint(&cr, &view, h as f64, look(&DARK));
         drop(cr);
 
         // The middle of the filled part of the session bar (60% of 48 px) is the green level color.
         let (r, g, b, _) = pixel(&mut s, COL_BAR.0 + 10, PAD + ROW_H / 2);
-        let green = layout::GREEN;
+        let green = DARK.green;
         assert!(close(r, green.0) && close(g, green.1) && close(b, green.2), "bar pixel {r},{g},{b}");
 
         // Plain background between the rows and the window edge.
         let (r, g, b, a) = pixel(&mut s, W / 2, h - 3);
-        assert_eq!((r, g, b, a), (layout::BG.0, layout::BG.1, layout::BG.2, 255));
+        assert_eq!((r, g, b, a), (DARK.bg.0, DARK.bg.1, DARK.bg.2, 255));
 
         // Rounded corners stay transparent.
         assert_eq!(pixel(&mut s, 0, 0).3, 0);
+    }
+
+    #[test]
+    fn the_palette_decides_the_colors() {
+        let view = rows_view();
+        let h = content_height(&view);
+        for p in [&DARK, &LIGHT] {
+            let (mut s, cr) = surface(h);
+            paint(&cr, &view, h as f64, look(p));
+            drop(cr);
+            assert_eq!(pixel(&mut s, W / 2, h - 3), (p.bg.0, p.bg.1, p.bg.2, 255));
+            // The unfilled part of the first bar is the track color.
+            let (r, g, b, _) = pixel(&mut s, COL_BAR.1 - 4, PAD + ROW_H / 2);
+            assert!(close(r, p.track.0) && close(g, p.track.1) && close(b, p.track.2), "track {r},{g},{b}");
+        }
     }
 
     #[test]
@@ -259,9 +305,70 @@ mod tests {
         let view = ViewModel::Message("x".into());
         let h = content_height(&view);
         let (mut s, cr) = surface(h);
-        paint(&cr, &view, h as f64, false);
+        paint(&cr, &view, h as f64, Look { rounded: false, ..look(&DARK) });
         drop(cr);
-        assert_eq!(pixel(&mut s, 0, 0), (layout::BG.0, layout::BG.1, layout::BG.2, 255));
+        assert_eq!(pixel(&mut s, 0, 0), (DARK.bg.0, DARK.bg.1, DARK.bg.2, 255));
         assert_eq!(pixel(&mut s, W - 1, h - 1).3, 255);
+    }
+
+    fn is_accent(p: (u8, u8, u8, u8)) -> bool {
+        close(p.0, ACCENT.0) && close(p.1, ACCENT.1) && close(p.2, ACCENT.2) && p.3 == 255
+    }
+
+    #[test]
+    fn attention_draws_a_two_pixel_accent_border() {
+        let view = ViewModel::Message("Signed out".into());
+        let h = content_height(&view);
+        for (p, rounded) in [(&DARK, true), (&LIGHT, true), (&DARK, false), (&LIGHT, false)] {
+            let (mut s, cr) = surface(h);
+            paint(&cr, &view, h as f64, Look { palette: p, attention: true, rounded });
+            drop(cr);
+            // Both border pixels on every side, away from the corners; then the plain background.
+            for d in [0, 1] {
+                assert!(is_accent(pixel(&mut s, W / 2, d)), "top {d}");
+                assert!(is_accent(pixel(&mut s, W / 2, h - 1 - d)), "bottom {d}");
+                assert!(is_accent(pixel(&mut s, d, h / 2)), "left {d}");
+                assert!(is_accent(pixel(&mut s, W - 1 - d, h / 2)), "right {d}");
+            }
+            assert_eq!(pixel(&mut s, W / 2, 2), (p.bg.0, p.bg.1, p.bg.2, 255), "inside the border");
+            if !rounded {
+                assert!(is_accent(pixel(&mut s, 0, 0)), "square corner");
+            } else {
+                assert_eq!(pixel(&mut s, 0, 0).3, 0, "rounded corner stays clear");
+            }
+        }
+    }
+
+    #[test]
+    fn no_border_without_attention() {
+        let view = ViewModel::Message("x".into());
+        let h = content_height(&view);
+        let (mut s, cr) = surface(h);
+        paint(&cr, &view, h as f64, look(&DARK));
+        drop(cr);
+        assert_eq!(pixel(&mut s, W / 2, 0), (DARK.bg.0, DARK.bg.1, DARK.bg.2, 255));
+    }
+
+    /// Whether any pixel in the message area is (close to) `c`.
+    fn has_color(s: &mut cairo::ImageSurface, h: i32, c: Rgb, tol: i32) -> bool {
+        let near = |a: u8, b: u8| (a as i32 - b as i32).abs() <= tol;
+        (3..h - 3).any(|y| (3..W - 3).any(|x| {
+            let p = pixel(s, x, y);
+            near(p.0, c.0) && near(p.1, c.1) && near(p.2, c.2)
+        }))
+    }
+
+    #[test]
+    fn the_message_stays_in_the_text_color_in_both_themes() {
+        // The accent is too faint on the light background to carry text: only the border uses it.
+        let view = ViewModel::Message("Signed out - click to sign in".into());
+        let h = content_height(&view);
+        for p in [&DARK, &LIGHT] {
+            let (mut s, cr) = surface(h);
+            paint(&cr, &view, h as f64, Look { attention: true, ..look(p) });
+            drop(cr);
+            assert!(has_color(&mut s, h, p.text, 70), "text colour missing");
+            assert!(!has_color(&mut s, h, ACCENT, 2), "accent used inside the panel");
+        }
     }
 }

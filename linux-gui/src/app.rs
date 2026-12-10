@@ -21,13 +21,13 @@ use gtk::{cairo, gdk};
 use usage_core::controller::{Controller, Effect, Sink};
 use usage_core::fetcher::Event;
 use usage_core::geometry::{clamp_to_work_areas, default_position};
-use usage_core::layout::{content_height, W};
+use usage_core::layout::{self, content_height, W};
 use usage_core::menu::MenuSnapshot;
 use usage_core::session::{Session, SessionStore};
 use usage_core::settings::Settings;
 use usage_core::view::AppState;
 
-use crate::{draw, menu, signin, window};
+use crate::{aboutbox, draw, menu, signin, theme, window};
 
 pub enum StartMode {
     NeedSignIn,
@@ -38,6 +38,9 @@ pub enum StartMode {
     /// and nothing is stored.
     #[cfg(debug_assertions)]
     SigninSmoke,
+    /// Debug builds only: demo data, with the About window opened at once (never checks).
+    #[cfg(debug_assertions)]
+    AboutSmoke,
     /// Debug builds only: every request hangs for 10 s (tests that quitting never waits for one).
     #[cfg(debug_assertions)]
     Stalled,
@@ -65,6 +68,10 @@ pub struct App {
     pub menu_snapshot: MenuSnapshot,
     /// The open popup menu, kept alive while it is shown.
     pub menu: Option<gtk::Menu>,
+    /// Whether the desktop prefers dark (what "Match system" follows).
+    system_dark: bool,
+    /// GNOME's interface settings, kept alive for their change signal.
+    desktop_settings: Option<gtk::gio::Settings>,
     /// Where the window is, where the user put it, and what is on disk.
     track: PosTracker,
     /// Debug builds only: running `--signin-smoke` (nothing is ever stored).
@@ -261,9 +268,13 @@ pub fn run(start: StartMode, opts: RunOpts) -> ExitCode {
     let settings = Settings::load(&opts.dir);
     #[cfg(debug_assertions)]
     let smoke = matches!(start, StartMode::SigninSmoke);
+    #[cfg(debug_assertions)]
+    let about_smoke = matches!(start, StartMode::AboutSmoke);
+    // A first launch (nothing stored) asks the user to sign in without waiting for a click.
+    let first_launch = matches!(start, StartMode::NeedSignIn);
     let store: Box<dyn SessionStore> = match start {
         #[cfg(debug_assertions)]
-        StartMode::Demo | StartMode::Stalled | StartMode::SigninSmoke => Box::new(DemoStore),
+        StartMode::Demo | StartMode::Stalled | StartMode::SigninSmoke | StartMode::AboutSmoke => Box::new(DemoStore),
         // The desktop face never writes the key to a file (it only reads the console's).
         _ => Box::new(claude_usage_widget_linux::store::LinuxStore::new_desktop()),
     };
@@ -285,6 +296,8 @@ pub fn run(start: StartMode, opts: RunOpts) -> ExitCode {
     };
     widgets.window.move_(x, y);
 
+    let desktop_settings = theme::desktop_settings();
+    let system_dark = theme::system_dark(desktop_settings.as_ref());
     APP.with(|cell| {
         *cell.borrow_mut() = Some(App {
             ctl,
@@ -292,6 +305,8 @@ pub fn run(start: StartMode, opts: RunOpts) -> ExitCode {
             area: widgets.area.clone(),
             menu_snapshot: MenuSnapshot::default(),
             menu: None,
+            system_dark,
+            desktop_settings,
             track: PosTracker::new((x, y)),
             #[cfg(debug_assertions)]
             smoke,
@@ -303,7 +318,7 @@ pub fn run(start: StartMode, opts: RunOpts) -> ExitCode {
             StartMode::Session(s) => a.ctl.start_with_session(s),
             StartMode::NeedSignIn => a.ctl.set_state(AppState::SignedOut),
             #[cfg(debug_assertions)]
-            StartMode::Demo => {
+            StartMode::Demo | StartMode::AboutSmoke => {
                 let mut fx = a.ctl.set_state(AppState::Loading);
                 fx.extend(a.ctl.start(Box::new(usage_core::demo::DemoSource::default()), None));
                 fx
@@ -325,6 +340,22 @@ pub fn run(start: StartMode, opts: RunOpts) -> ExitCode {
     if smoke {
         begin_sign_in();
     }
+    #[cfg(debug_assertions)]
+    if about_smoke {
+        show_about();
+    }
+    // Once the main loop runs, so the signed-out panel is already up behind the window.
+    if first_launch {
+        glib::idle_add_local_once(begin_sign_in);
+    }
+    // Follow the desktop's light/dark choice while running.
+    let desktop = with_app(|a| a.desktop_settings.clone()).flatten();
+    theme::watch(desktop.as_ref(), || {
+        with_app(|a| {
+            a.system_dark = theme::system_dark(a.desktop_settings.as_ref());
+            a.area.queue_draw();
+        });
+    });
 
     // Redraw once a minute so countdowns stay current between fetches.
     glib::timeout_add_seconds_local(60, || {
@@ -379,7 +410,12 @@ pub fn paint(cr: &cairo::Context) {
         if let Ok(slot) = cell.try_borrow() {
             if let Some(a) = slot.as_ref() {
                 let view = a.ctl.view(chrono::Utc::now());
-                draw::paint(cr, &view, content_height(&view) as f64, WidgetExt::screen(&a.window).is_some_and(|s| s.is_composited()));
+                let look = draw::Look {
+                    palette: layout::palette(a.ctl.settings.theme, a.system_dark),
+                    attention: usage_core::view::attention(&a.ctl.state),
+                    rounded: WidgetExt::screen(&a.window).is_some_and(|s| s.is_composited()),
+                };
+                draw::paint(cr, &view, content_height(&view) as f64, look);
             }
         }
     });
@@ -434,6 +470,13 @@ pub fn begin_sign_in() {
         with_app(|a| a.run_effects(fx));
     }
     signin::open(Box::new(sign_in_done));
+}
+
+/// Open the About window (or bring the open one to the front).
+pub fn show_about() {
+    if let Some(w) = with_app(|a| a.window.clone()) {
+        aboutbox::open(&w);
+    }
 }
 
 /// The sign-in window is over: a session, or None if the user closed it.
@@ -519,6 +562,7 @@ pub fn quit() {
             Some(a) if !a.ctl.quitting => {
                 a.save_position();
                 signin::close_now();
+                aboutbox::close_now();
                 a.window.hide();
                 a.ctl.prepare_quit() // stops the fetch thread (without waiting), saves settings
             }

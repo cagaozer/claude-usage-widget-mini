@@ -5,6 +5,8 @@
 //! `cargo build --workspace` works on any OS.
 
 #[cfg(target_os = "linux")]
+mod aboutbox;
+#[cfg(target_os = "linux")]
 mod app;
 #[cfg(target_os = "linux")]
 mod draw;
@@ -12,6 +14,8 @@ mod draw;
 mod menu;
 #[cfg(target_os = "linux")]
 mod signin;
+#[cfg(target_os = "linux")]
+mod theme;
 #[cfg(target_os = "linux")]
 mod window;
 
@@ -67,13 +71,16 @@ fn main() -> std::process::ExitCode {
 
     // The stored session (keyring, or the console's file; the desktop never writes one).
     // Demo mode (debug builds) never reads it.
-    let start = if cfg!(debug_assertions) && (args.demo || args.stall_source || args.signin_smoke) {
+    #[cfg(debug_assertions)]
+    if let Some(url) = args.signin_url.clone() {
+        signin::set_url_override(url);
+    }
+    let start = if cfg!(debug_assertions) && (args.demo || args.stall_source || args.signin_smoke || args.about_smoke) {
         #[cfg(debug_assertions)]
         {
-            if let Some(url) = args.signin_url.clone() {
-                signin::set_url_override(url);
-            }
-            if args.signin_smoke {
+            if args.about_smoke {
+                StartMode::AboutSmoke
+            } else if args.signin_smoke {
                 StartMode::SigninSmoke
             } else if args.stall_source {
                 StartMode::Stalled
