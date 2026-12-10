@@ -63,7 +63,7 @@ fn main() -> std::process::ExitCode {
         return ExitCode::FAILURE;
     }
 
-    // The stored session, from the keyring only (the desktop face never uses a file).
+    // The stored session (keyring, or the console's file; the desktop never writes one).
     // Demo mode (debug builds) never reads it.
     let start = if cfg!(debug_assertions) && (args.demo || args.stall_source || args.signin_smoke) {
         #[cfg(debug_assertions)]
@@ -84,7 +84,7 @@ fn main() -> std::process::ExitCode {
             StartMode::NeedSignIn
         }
     } else {
-        match LinuxStore::new_keyring_only().load() {
+        match LinuxStore::new_desktop().load() {
             Some(s) => StartMode::Session(s),
             None => StartMode::NeedSignIn,
         }

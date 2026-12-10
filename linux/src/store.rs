@@ -62,6 +62,8 @@ pub struct LinuxStore<B: SecretBackend> {
     backend: B,
     /// The private config directory; `None` means no file storage is possible.
     dir: Option<PathBuf>,
+    /// The desktop face reads the console's file and removes it, but never writes one.
+    file_read_only: bool,
 }
 
 impl LinuxStore<crate::secret::DbusSecret> {
@@ -71,16 +73,39 @@ impl LinuxStore<crate::secret::DbusSecret> {
         Self::new(crate::secret::DbusSecret, crate::paths::config_dir())
     }
 
-    /// The desktop face's store: the keyring only. With no config directory there is no
-    /// file fallback, so the key can never be written to a plain file from the desktop.
-    pub fn new_keyring_only() -> Self {
-        Self::new(crate::secret::DbusSecret, None)
+    /// The desktop face's store: the keyring for saving, so the key can never be written
+    /// to a plain file from the desktop. It still reads the file the console may have
+    /// written (a key saved there should not be ignored) and removes it on save or
+    /// sign-out, so a stale copy cannot come back.
+    pub fn new_desktop() -> Self {
+        Self::new(crate::secret::DbusSecret, crate::paths::config_dir()).file_read_only()
     }
 }
 
 impl<B: SecretBackend> LinuxStore<B> {
     pub fn new(backend: B, dir: Option<PathBuf>) -> Self {
-        Self { backend, dir }
+        Self { backend, dir, file_read_only: false }
+    }
+
+    /// Never write the session file (reading and removing it stay possible).
+    pub fn file_read_only(mut self) -> Self {
+        self.file_read_only = true;
+        self
+    }
+
+    /// Forget the session everywhere, saying whether that worked. The file copy goes first;
+    /// then the keyring copy. A missing keyring service means nothing was stored there,
+    /// which counts as success; a locked or failing one does not, because its copy is
+    /// still there and the next start would sign in with it again.
+    pub fn try_clear(&self) -> Result<(), SecretError> {
+        let file = match self.file_path().map(std::fs::remove_file) {
+            Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => Err(SecretError::Other(e.to_string())),
+            _ => Ok(()),
+        };
+        match self.backend.delete() {
+            Ok(()) | Err(SecretError::Unavailable) => file,
+            Err(e) => Err(e),
+        }
     }
 
     fn file_path(&self) -> Option<PathBuf> {
@@ -152,7 +177,8 @@ impl<B: SecretBackend> SessionStore for LinuxStore<B> {
                 }
                 Ok(())
             }
-            // No keyring at all (a server): a private file is the fallback.
+            // No keyring at all (a server): a private file is the fallback, for the console.
+            Err(SecretError::Unavailable) if self.file_read_only => Err(io::Error::other(SecretError::Unavailable.to_string())),
             Err(SecretError::Unavailable) => self.write_file(&json),
             // A keyring exists but refused: never fall back to a plain file.
             Err(e) => Err(io::Error::other(e.to_string())),
@@ -160,14 +186,8 @@ impl<B: SecretBackend> SessionStore for LinuxStore<B> {
     }
 
     fn clear(&self) {
-        // Keyring errors are ignored on purpose: with no keyring (or a locked one) there is
-        // nothing we can delete, and signing out must still remove the file copy below.
-        // `SessionStore::clear` cannot report failure, so if the keyring is locked or
-        // failing at sign-out, its copy survives and a later `load` will find it.
-        let _ = self.backend.delete();
-        if let Some(p) = self.file_path() {
-            let _ = std::fs::remove_file(p);
-        }
+        // `SessionStore::clear` cannot report failure; callers that must know use `try_clear`.
+        let _ = self.try_clear();
     }
 }
 
@@ -352,11 +372,81 @@ mod tests {
     }
 
     #[test]
-    fn keyring_only_store_never_writes_a_file() {
+    fn no_directory_store_never_writes_a_file() {
         // No directory: with no keyring either, saving fails instead of falling back.
         let store = LinuxStore::new(FakeSecret::failing(SecretError::Unavailable), None);
         assert!(store.save(&session("k")).is_err());
         assert!(store.load().is_none());
         assert!(store.file_path().is_none());
+    }
+
+    fn desktop(b: FakeSecret) -> (tempfile::TempDir, LinuxStore<FakeSecret>) {
+        let (tmp, st) = store(b);
+        (tmp, st.file_read_only())
+    }
+
+    #[test]
+    fn desktop_save_never_creates_the_file() {
+        let (tmp, st) = desktop(FakeSecret::failing(SecretError::Unavailable));
+        assert!(st.save(&session("k")).is_err());
+        assert!(!tmp.path().join("session.json").exists());
+        assert!(!tmp.path().join("session.json.tmp").exists());
+        let (tmp, st) = desktop(FakeSecret::ok());
+        st.save(&session("k")).unwrap();
+        assert!(!tmp.path().join("session.json").exists());
+        assert_eq!(st.load(), Some(session("k")));
+    }
+
+    #[test]
+    fn desktop_save_and_clear_remove_the_consoles_file() {
+        let (tmp, st) = desktop(FakeSecret::ok());
+        let file = tmp.path().join("session.json");
+        std::fs::write(&file, stored_json("old", 1)).unwrap();
+        st.save(&session("new")).unwrap();
+        assert!(!file.exists());
+        std::fs::write(&file, stored_json("console", 1)).unwrap();
+        st.clear();
+        assert!(!file.exists());
+        // With no keyring at all the file is still removed.
+        let (tmp, st) = desktop(FakeSecret::failing(SecretError::Unavailable));
+        let file = tmp.path().join("session.json");
+        std::fs::write(&file, stored_json("console", 1)).unwrap();
+        st.clear();
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn desktop_load_takes_the_newer_of_keyring_and_file() {
+        let (tmp, st) = desktop(FakeSecret::ok());
+        *st.backend.slot.borrow_mut() = Some(stored_json("keyring", 100));
+        std::fs::write(tmp.path().join("session.json"), stored_json("console", 200)).unwrap();
+        assert_eq!(st.load().unwrap().session_key, "console");
+        *st.backend.slot.borrow_mut() = Some(stored_json("keyring", 300));
+        assert_eq!(st.load().unwrap().session_key, "keyring");
+        // No keyring at all: the console's file is the session.
+        let (tmp, st) = desktop(FakeSecret::failing(SecretError::Unavailable));
+        std::fs::write(tmp.path().join("session.json"), stored_json("console", 1)).unwrap();
+        assert_eq!(st.load().unwrap().session_key, "console");
+    }
+
+    #[test]
+    fn try_clear_reports_what_it_could_not_remove() {
+        let (tmp, st) = store(FakeSecret::ok());
+        *st.backend.slot.borrow_mut() = Some(stored_json("A", 1));
+        std::fs::write(tmp.path().join("session.json"), stored_json("B", 2)).unwrap();
+        assert_eq!(st.try_clear(), Ok(()));
+        assert_eq!(st.load(), None);
+        // Nothing stored anywhere is success too.
+        assert_eq!(st.try_clear(), Ok(()));
+        // No keyring service: nothing there to remove.
+        let (tmp, st) = store(FakeSecret::failing(SecretError::Unavailable));
+        std::fs::write(tmp.path().join("session.json"), stored_json("B", 2)).unwrap();
+        assert_eq!(st.try_clear(), Ok(()));
+        assert!(!tmp.path().join("session.json").exists());
+        // A locked keyring cannot be emptied; the file copy is still removed.
+        let (tmp, st) = store(FakeSecret::failing(SecretError::Denied));
+        std::fs::write(tmp.path().join("session.json"), stored_json("B", 2)).unwrap();
+        assert_eq!(st.try_clear(), Err(SecretError::Denied));
+        assert!(!tmp.path().join("session.json").exists());
     }
 }

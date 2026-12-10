@@ -229,7 +229,7 @@ impl App {
         if self.smoke {
             return false;
         }
-        claude_usage_widget_linux::store::LinuxStore::new_keyring_only().save(s).is_ok()
+        claude_usage_widget_linux::store::LinuxStore::new_desktop().save(s).is_ok()
     }
 
     /// Resize to fit the content (the top-left corner stays put) and repaint.
@@ -264,8 +264,8 @@ pub fn run(start: StartMode, opts: RunOpts) -> ExitCode {
     let store: Box<dyn SessionStore> = match start {
         #[cfg(debug_assertions)]
         StartMode::Demo | StartMode::Stalled | StartMode::SigninSmoke => Box::new(DemoStore),
-        // The desktop face never writes the key to a file: keyring only.
-        _ => Box::new(claude_usage_widget_linux::store::LinuxStore::new_keyring_only()),
+        // The desktop face never writes the key to a file (it only reads the console's).
+        _ => Box::new(claude_usage_widget_linux::store::LinuxStore::new_desktop()),
     };
     // Fetch events arrive on the fetch thread; hop to the main loop to apply them.
     let sink: Sink = Arc::new(|gen, ev| {
