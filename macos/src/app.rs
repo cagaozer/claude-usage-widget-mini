@@ -22,7 +22,7 @@ use std::sync::Arc;
 use usage_core::controller::{Controller, Effect, Sink};
 use usage_core::fetcher::Event;
 use usage_core::geometry::{clamp_to_work_areas, default_position, Rect};
-use usage_core::layout::{content_height, W};
+use usage_core::layout::{self, content_height, W};
 use usage_core::menu::{build_menu, menu_action, Action, MenuSnapshot};
 use usage_core::session::Session;
 use usage_core::settings::Settings;
@@ -219,13 +219,15 @@ fn on_posted(gen: u64, ev: Event) {
 }
 
 /// Called from the view's `drawRect:`.
-pub fn draw(height: f64) {
+pub fn draw(height: f64, system_dark: bool) {
     APP.with(|cell| {
         // Read-only borrow; if the state is mutably borrowed, skip this frame (a repaint
         // is always requested again after the change).
         if let Ok(slot) = cell.try_borrow() {
             if let Some(a) = slot.as_ref() {
-                crate::draw::paint(&a.ctl.view(chrono::Utc::now()), height);
+                let palette = layout::palette(a.ctl.settings.theme, system_dark);
+                let attention = usage_core::view::attention(&a.ctl.state);
+                crate::draw::paint(&a.ctl.view(chrono::Utc::now()), height, palette, attention);
             }
         }
     });
@@ -284,6 +286,7 @@ pub fn on_menu_command(id: usize) {
         // Deferred to the next turn of the event loop so they don't run inside menu tracking.
         Action::SignIn => DispatchQueue::main().exec_async(begin_sign_in),
         Action::Quit => DispatchQueue::main().exec_async(quit),
+        Action::About => DispatchQueue::main().exec_async(|| crate::aboutbox::show(mtm())),
         action => {
             with_app(|a| {
                 let fx = a.ctl.apply(action);
@@ -326,6 +329,11 @@ fn sign_in_done(result: Option<Session>) {
         };
         a.run_effects(fx);
     });
+}
+
+/// Whether the app is shutting down (async results are dropped then).
+pub fn is_quitting() -> bool {
+    with_app(|a| a.ctl.quitting).unwrap_or(false)
 }
 
 /// Quit: stop the countdown, hide, close any sign-in window, stop the fetch

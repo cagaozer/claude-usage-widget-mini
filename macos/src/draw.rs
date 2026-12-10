@@ -8,7 +8,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{NSBezierPath, NSColor, NSFont, NSFontAttributeName, NSForegroundColorAttributeName};
 use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
-use usage_core::layout::{self, level_color, Rgb, CLOSE, COL_BAR, COL_LABEL, COL_PCT, COL_REMAIN, NOTE_H, PAD, ROW_H, W};
+use usage_core::layout::{Palette, Rgb, ACCENT, CLOSE, COL_BAR, COL_LABEL, COL_PCT, COL_REMAIN, NOTE_H, PAD, ROW_H, W};
 use usage_core::view::{Status, ViewModel};
 
 /// Point size of all widget text (SF, the system font).
@@ -81,34 +81,43 @@ pub fn close_rect() -> NSRect {
     rect((W - CLOSE - 4) as f64, 4.0, CLOSE as f64, CLOSE as f64)
 }
 
-/// Paint the whole widget for `vm` into the current graphics context.
-pub fn paint(vm: &ViewModel, height: f64) {
+/// Paint the whole widget for `vm` into the current graphics context, in the colors of
+/// `p`. `attention` adds the 2 px accent border (signed out: the user must act).
+pub fn paint(vm: &ViewModel, height: f64, p: &Palette, attention: bool) {
     let (regular, bold) = (regular_font(), bold_font());
     let w = W as f64;
 
-    // Rounded dark background; the window itself is transparent, so the corners are too.
-    color(layout::BG).setFill();
+    // Rounded background; the window itself is transparent, so the corners are too.
+    color(p.bg).setFill();
     NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect(0.0, 0.0, w, height), 6.0, 6.0).fill();
+    if attention {
+        // A 2 px stroke centered 1 pt inside the edge covers exactly the outer 2 pt of
+        // the panel, following the rounded corners.
+        let border = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect(1.0, 1.0, w - 2.0, height - 2.0), 5.0, 5.0);
+        border.setLineWidth(2.0);
+        color(ACCENT).setStroke();
+        border.stroke();
+    }
 
     let c = close_rect();
-    draw_line("✕", &regular, layout::DIM, (c.origin.x, c.origin.x + c.size.width), c.origin.y, c.size.height, Align::Center);
+    draw_line("✕", &regular, p.dim, (c.origin.x, c.origin.x + c.size.width), c.origin.y, c.size.height, Align::Center);
 
     match vm {
         ViewModel::Message(m) => {
             let (left, right) = (PAD as f64, (W - CLOSE - 8) as f64);
             if text_size(m, &regular).width <= right - left {
-                draw_line(m, &regular, layout::TEXT, (left, right), 0.0, height, Align::Left);
+                draw_line(m, &regular, p.text, (left, right), 0.0, height, Align::Left);
             } else {
                 // Too long for one line: let AppKit wrap it inside the text area.
                 let ns = NSString::from_str(m);
-                let a = attrs(&regular, &color(layout::TEXT));
+                let a = attrs(&regular, &color(p.text));
                 let r = rect(left, PAD as f64, right - left, height - 2.0 * PAD as f64);
                 let _: () = unsafe { msg_send![&*ns, drawInRect: r, withAttributes: &*a] };
             }
         }
         ViewModel::Rows { rows, status, note } => {
             let stale = *status == Status::Stale;
-            let text = if stale { layout::DIM } else { layout::TEXT };
+            let text = if stale { p.dim } else { p.text };
             for (i, row) in rows.iter().enumerate() {
                 let top = (PAD + ROW_H * i as i32) as f64;
                 let h = ROW_H as f64;
@@ -117,18 +126,18 @@ pub fn paint(vm: &ViewModel, height: f64) {
                 // Bar: a 6 pt track, filled up to the usage fraction.
                 let (bl, br) = span(COL_BAR);
                 let mid = top + h / 2.0;
-                fill(rect(bl, mid - 3.0, br - bl, 6.0), layout::TRACK);
+                fill(rect(bl, mid - 3.0, br - bl, 6.0), p.track);
                 let filled = ((br - bl) * row.fill).round();
                 if filled > 0.0 {
-                    fill(rect(bl, mid - 3.0, filled, 6.0), level_color(row.level, stale));
+                    fill(rect(bl, mid - 3.0, filled, 6.0), p.level(row.level, stale));
                 }
 
                 draw_line(&row.pct_text, &regular, text, span(COL_PCT), top, h, Align::Right);
-                draw_line(&row.remaining, &regular, layout::DIM, span(COL_REMAIN), top, h, Align::Left);
+                draw_line(&row.remaining, &regular, p.dim, span(COL_REMAIN), top, h, Align::Left);
             }
             if let Some(n) = note {
                 let top = (PAD + ROW_H * rows.len() as i32) as f64;
-                draw_line(n, &regular, layout::DIM, (PAD as f64, w - PAD as f64), top, NOTE_H as f64, Align::Left);
+                draw_line(n, &regular, p.dim, (PAD as f64, w - PAD as f64), top, NOTE_H as f64, Align::Left);
             }
         }
     }

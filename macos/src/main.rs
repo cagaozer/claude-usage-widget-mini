@@ -5,6 +5,8 @@
 //! that `cargo build --workspace` works on any OS.
 
 #[cfg(target_os = "macos")]
+mod aboutbox;
+#[cfg(target_os = "macos")]
 mod app;
 #[cfg(target_os = "macos")]
 mod draw;
@@ -18,6 +20,8 @@ mod panel;
 mod paths;
 #[cfg(target_os = "macos")]
 mod signin;
+#[cfg(target_os = "macos")]
+mod theme;
 
 #[cfg(target_os = "macos")]
 fn main() {

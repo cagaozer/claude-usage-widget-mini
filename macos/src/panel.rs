@@ -8,7 +8,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSEvent, NSMenuItem, NSPanel, NSView, NSWindowCollectionBehavior,
+    NSAppearanceCustomization, NSBackingStoreType, NSColor, NSEvent, NSMenuItem, NSPanel, NSView, NSWindowCollectionBehavior,
     NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize};
@@ -42,7 +42,15 @@ define_class!(
 
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
-            app::draw(self.bounds().size.height);
+            // "Match system" follows the appearance this view is drawn in.
+            let dark = crate::theme::system_dark(&self.effectiveAppearance());
+            app::draw(self.bounds().size.height, dark);
+        }
+
+        /// Light/dark mode switched (or the window moved to another appearance): repaint.
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn view_did_change_effective_appearance(&self) {
+            self.setNeedsDisplay(true);
         }
 
         #[unsafe(method(mouseDown:))]
