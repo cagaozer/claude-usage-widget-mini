@@ -26,6 +26,17 @@ fn main() {
         return;
     }
 
+    if args.sign_out {
+        if args.sign_in {
+            eprintln!("claude-usage-widget: --sign-in and --sign-out cannot be used together");
+            std::process::exit(2);
+        }
+        use usage_core::session::SessionStore;
+        claude_usage_widget_linux::store::LinuxStore::new_default().clear();
+        println!("Signed out.");
+        return;
+    }
+
     let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
     let env = Env {
         display: set("DISPLAY") || set("WAYLAND_DISPLAY"),
@@ -39,7 +50,7 @@ fn main() {
         }
         Face::Console => {
             use claude_usage_widget_linux::{store::LinuxStore, tui::app};
-            let opts = app::RunOpts { demo: args.demo, quit_after: args.quit_after, panic_after: args.panic_after };
+            let opts = app::RunOpts { demo: args.demo, sign_in: args.sign_in, quit_after: args.quit_after, panic_after: args.panic_after };
             std::process::exit(match app::run(Box::new(LinuxStore::new_default()), opts) {
                 c if c == std::process::ExitCode::SUCCESS => 0,
                 _ => 1,

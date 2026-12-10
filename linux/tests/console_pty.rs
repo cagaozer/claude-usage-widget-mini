@@ -171,3 +171,55 @@ fn refuses_to_run_without_a_terminal() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("needs a terminal"), "stderr: {err}");
 }
+
+const PASTE_OFF: &str = "\x1b[?2004l";
+const PASTE_ON: &str = "\x1b[?2004h";
+
+/// Open the sign-in screen from the box and type a marker that must only ever show as bullets.
+fn open_sign_in(run: &mut Run) {
+    use std::io::Write;
+    run.wait_for("the box", |t| t.contains("Claude usage"));
+    run._stdin.write_all(b"s").unwrap();
+    run.wait_for("the sign-in screen", |t| t.contains("Esc to cancel") && t.contains(PASTE_ON));
+    run._stdin.write_all(b"MARKERXYZ").unwrap();
+    // The terminal output is a diff of cursor moves, so count the bullets drawn.
+    run.wait_for("nine bullets", |t| t.matches('\u{2022}').count() >= 9);
+    assert!(!run.text().contains("MARKER"), "typed text was echoed");
+}
+
+fn sign_in_screen_signal_restores(sig: &str) {
+    let mut run = Run::start("");
+    open_sign_in(&mut run);
+    signal(&run, sig);
+    run.wait_exit(2);
+    let out = run.text();
+    assert_restored_at_end(&out);
+    assert!(out.rfind(PASTE_OFF).is_some_and(|i| i > out.rfind(PASTE_ON).unwrap()), "bracketed paste left on");
+    assert!(!out.contains("MARKER"));
+    run.assert_terminal_settings_unchanged();
+}
+
+#[test]
+fn sighup_on_the_sign_in_screen_restores_terminal() {
+    sign_in_screen_signal_restores("-HUP");
+}
+
+#[test]
+fn sigterm_on_the_sign_in_screen_restores_terminal() {
+    sign_in_screen_signal_restores("-TERM");
+}
+
+#[test]
+fn esc_leaves_the_sign_in_screen_for_the_box_and_q_quits_cleanly() {
+    use std::io::Write;
+    let mut run = Run::start("");
+    open_sign_in(&mut run);
+    let before = run.text().len();
+    run._stdin.write_all(b"\x1b").unwrap();
+    run.wait_for("the box again", |t| t[before..].contains("Claude usage"));
+    run._stdin.write_all(b"q").unwrap();
+    run.wait_exit(3);
+    assert_restored_at_end(&run.text());
+    assert!(!run.text().contains("MARKER"));
+    run.assert_terminal_settings_unchanged();
+}

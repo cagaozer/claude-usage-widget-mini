@@ -6,3 +6,4 @@ pub mod render;
 pub mod app;
 pub mod menu;
 pub mod term;
+pub mod signin;

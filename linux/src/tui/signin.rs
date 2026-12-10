@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Console sign-in: the user pastes the `sessionKey` cookie from a browser where they are
+//! signed in. The key is never echoed (bullets only) and never logged; it is checked by
+//! listing the organizations once before it is accepted.
+
+use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+};
+use crossterm::execute;
+use ratatui::backend::Backend;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::{Frame, Terminal};
+use usage_core::session::Session;
+use usage_core::source::{FetchError, HttpSource, UsageSource};
+
+use super::render::Glyphs;
+
+const WRONG_KEY: &str = "That key wasn't accepted — copy it again";
+const NO_CONNECTION: &str = "Couldn't reach claude.ai — check your connection";
+const CHECKING: &str = "Checking…";
+
+/// How long to wait for input before looking at signals and the running check.
+const TICK: Duration = Duration::from_millis(100);
+
+/// The bare cookie value from whatever was pasted: the value alone, `sessionKey=value`,
+/// a quoted value, or a whole `Cookie:` header line. `None` if nothing usable is there
+/// (empty, or containing whitespace or control characters, which no key does).
+pub fn normalize(input: &str) -> Option<String> {
+    let mut s = input.trim();
+    if let Some(i) = s.find("sessionKey=") {
+        s = &s[i + "sessionKey=".len()..];
+        s = s.split(';').next().unwrap_or("");
+    }
+    let s = s.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    if s.is_empty() || s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    Some(s.to_string())
+}
+
+/// Ask claude.ai (through `src`) whether the key works, with the message to show if not.
+pub fn check(_key: &str, src: &mut dyn UsageSource) -> Result<(), String> {
+    match src.list_orgs() {
+        Ok(_) => Ok(()),
+        Err(FetchError::Auth) => Err(WRONG_KEY.into()),
+        Err(FetchError::Network(_) | FetchError::Blocked(_)) => Err(NO_CONNECTION.into()),
+        // The answer was not what we know; the key may be fine, but nothing was confirmed.
+        Err(FetchError::Format(_)) => Err(NO_CONNECTION.into()),
+    }
+}
+
+/// What a key press or paste asks of the loop.
+#[derive(Debug, PartialEq)]
+enum Step {
+    Stay,
+    Cancel,
+    /// Quit the whole program (Ctrl+C).
+    Quit,
+    Submit(String),
+}
+
+/// The screen's state: what was typed (kept out of every output but as bullets) and the
+/// line below it.
+#[derive(Default)]
+struct Screen {
+    input: String,
+    message: Option<String>,
+    checking: bool,
+}
+
+impl Screen {
+    fn on_key(&mut self, k: KeyEvent) -> Step {
+        if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
+            return Step::Quit;
+        }
+        if self.checking {
+            return Step::Stay; // Esc during the check simply waits
+        }
+        match k.code {
+            KeyCode::Esc => Step::Cancel,
+            KeyCode::Enter => match normalize(&self.input) {
+                Some(key) => {
+                    self.input.clear();
+                    self.message = None;
+                    self.checking = true;
+                    Step::Submit(key)
+                }
+                None => {
+                    self.input.clear();
+                    self.message = Some(WRONG_KEY.into());
+                    Step::Stay
+                }
+            },
+            KeyCode::Backspace => {
+                self.input.pop();
+                Step::Stay
+            }
+            KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.input.push(c);
+                Step::Stay
+            }
+            _ => Step::Stay,
+        }
+    }
+
+    fn on_paste(&mut self, text: &str) {
+        if !self.checking {
+            self.input.push_str(text);
+        }
+    }
+
+    /// The check came back: on failure show why and start over.
+    fn checked(&mut self, result: Result<(), String>) -> bool {
+        self.checking = false;
+        match result {
+            Ok(()) => true,
+            Err(m) => {
+                self.message = Some(m);
+                false
+            }
+        }
+    }
+
+    fn draw(&self, f: &mut Frame, glyphs: Glyphs) {
+        let bullet = if glyphs.unicode { '•' } else { '*' };
+        let width = f.area().width as usize;
+        // Bullets only, as many as fit on the line (a key is long; one bullet per character).
+        let shown = self.input.chars().count().min(width.saturating_sub(6).max(1));
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let mut lines = vec![
+            Line::styled("Sign in to Claude", Style::default().add_modifier(Modifier::BOLD)),
+            Line::raw("1. In a browser where you're signed in, open claude.ai"),
+            Line::raw("2. Open Developer tools → Application (Chrome) or Storage (Firefox) → Cookies → https://claude.ai"),
+            Line::raw("3. Copy the value of \"sessionKey\" and paste it here, then press Enter."),
+            Line::from(vec![Span::raw("Key: "), Span::raw(bullet.to_string().repeat(shown))]),
+        ];
+        if self.checking {
+            lines.push(Line::raw(CHECKING));
+        } else if let Some(m) = &self.message {
+            lines.push(Line::styled(m.clone(), Style::default().fg(Color::Red)));
+        }
+        lines.push(Line::styled("Esc to cancel", dim));
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), f.area());
+    }
+}
+
+/// Bracketed paste on while the screen is up, off again however it ends. (`term::restore`
+/// also switches it off, for panics and signals.)
+struct PasteMode;
+
+impl PasteMode {
+    fn on() -> PasteMode {
+        let _ = execute!(io::stdout(), EnableBracketedPaste);
+        PasteMode
+    }
+}
+
+impl Drop for PasteMode {
+    fn drop(&mut self) {
+        let _ = execute!(io::stdout(), DisableBracketedPaste);
+        let _ = io::stdout().flush();
+    }
+}
+
+/// Run the paste screen on the (already prepared) terminal. `Some(session)` once a key was
+/// checked and accepted; `None` on Esc, or when `stop` was raised (a signal or Ctrl+C), in
+/// which case the caller's loop notices `stop` and leaves.
+pub fn run_screen<B: Backend>(term: &mut Terminal<B>, stop: &AtomicBool) -> Option<Session> {
+    run_screen_with(term, stop, &|s| Box::new(HttpSource::new(s)))
+}
+
+fn run_screen_with<B: Backend>(
+    term: &mut Terminal<B>,
+    stop: &AtomicBool,
+    make_source: &dyn Fn(Session) -> Box<dyn UsageSource>,
+) -> Option<Session> {
+    let _paste = PasteMode::on();
+    let glyphs = Glyphs::detect();
+    let mut screen = Screen::default();
+    let mut pending: Option<(mpsc::Receiver<Result<(), String>>, String)> = None;
+    let mut dirty = true;
+    let _ = term.clear();
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        if dirty {
+            term.draw(|f| screen.draw(f, glyphs)).ok()?;
+            dirty = false;
+        }
+        if let Some((rx, key)) = &pending {
+            match rx.try_recv() {
+                Ok(result) => {
+                    let key = key.clone();
+                    pending = None;
+                    dirty = true;
+                    if screen.checked(result) {
+                        return Some(Session { session_key: key, last_active_org: None });
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    pending = None;
+                    dirty = true;
+                    screen.checked(Err(NO_CONNECTION.into()));
+                }
+            }
+        }
+        let Ok(true) = event::poll(TICK) else { continue };
+        let Ok(ev) = event::read() else { return None };
+        match ev {
+            Event::Key(k) if k.kind != KeyEventKind::Release => {
+                dirty = true;
+                match screen.on_key(k) {
+                    Step::Stay => {}
+                    Step::Cancel => return None,
+                    Step::Quit => {
+                        stop.store(true, Ordering::Relaxed);
+                        return None;
+                    }
+                    Step::Submit(key) => {
+                        let session = Session { session_key: key.clone(), last_active_org: None };
+                        let mut src = make_source(session);
+                        let (tx, rx) = mpsc::channel();
+                        // Off the screen's thread so a signal still gets through a slow network.
+                        let probe = key.clone();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(check(&probe, &mut *src));
+                        });
+                        pending = Some((rx, key));
+                    }
+                }
+            }
+            Event::Paste(text) => {
+                screen.on_paste(&text);
+                dirty = true;
+            }
+            Event::Resize(..) => dirty = true,
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use usage_core::usage::{Org, UsageState};
+
+    #[test]
+    fn normalize_cases() {
+        let bare = Some("sk-ant-sid01-abc".to_string());
+        assert_eq!(normalize("  sk-ant-sid01-abc\n"), bare);
+        assert_eq!(normalize("\"sk-ant-sid01-abc\""), bare);
+        assert_eq!(normalize("sessionKey=sk-ant-sid01-abc"), bare);
+        assert_eq!(normalize("Cookie: a=1; sessionKey=sk-ant-sid01-abc; b=2"), bare);
+        assert_eq!(normalize("sessionKey=\"sk-ant-sid01-abc\";"), bare);
+        assert_eq!(normalize(""), None);
+        assert_eq!(normalize("   "), None);
+        assert_eq!(normalize("sessionKey="), None);
+        // Whitespace or control characters inside would end up in a request header.
+        assert_eq!(normalize("sk-ant\r\nX-Evil: 1"), None);
+        assert_eq!(normalize("two words"), None);
+    }
+
+    struct Fake(Result<Vec<Org>, FetchError>);
+    impl UsageSource for Fake {
+        fn list_orgs(&mut self) -> Result<Vec<Org>, FetchError> {
+            self.0.clone()
+        }
+        fn fetch_usage(&mut self, _: &str) -> Result<UsageState, FetchError> {
+            unreachable!("sign-in only lists organizations")
+        }
+    }
+
+    #[test]
+    fn check_maps_errors() {
+        let org = Org { uuid: "o".into(), name: "n".into() };
+        assert_eq!(check("k", &mut Fake(Ok(vec![org]))), Ok(()));
+        assert_eq!(check("k", &mut Fake(Err(FetchError::Auth))), Err("That key wasn't accepted — copy it again".into()));
+        let conn = Err("Couldn't reach claude.ai — check your connection".to_string());
+        assert_eq!(check("k", &mut Fake(Err(FetchError::Network("x".into())))), conn);
+        assert_eq!(check("k", &mut Fake(Err(FetchError::Blocked(403)))), conn);
+    }
+
+    fn key(c: KeyCode) -> KeyEvent {
+        KeyEvent::new(c, KeyModifiers::NONE)
+    }
+
+    fn rendered(s: &Screen, w: u16, h: u16) -> String {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| s.draw(f, Glyphs { unicode: true })).unwrap();
+        let b = t.backend().buffer();
+        (0..h).map(|y| (0..w).map(|x| b[(x, y)].symbol()).collect::<String>().trim_end().to_string()).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn screen_text_and_hidden_input() {
+        let mut s = Screen::default();
+        let out = rendered(&s, 110, 10);
+        assert!(out.starts_with("Sign in to Claude\n1. In a browser where you're signed in, open claude.ai\n"));
+        assert!(out.contains("2. Open Developer tools → Application (Chrome) or Storage (Firefox) → Cookies → https://claude.ai"));
+        assert!(out.contains("3. Copy the value of \"sessionKey\" and paste it here, then press Enter."));
+        assert!(out.contains("Key:\nEsc to cancel"));
+        s.on_paste("sk-ant-SECRET");
+        s.on_key(key(KeyCode::Char('x')));
+        s.on_key(key(KeyCode::Backspace));
+        s.on_key(key(KeyCode::Char('y')));
+        let out = rendered(&s, 110, 10);
+        assert!(out.contains("Key: ••••••••••••••\n"), "{out}");
+        assert!(!out.contains("SECRET") && !out.contains("sk-ant"));
+    }
+
+    #[test]
+    fn enter_submits_esc_cancels_and_bad_input_asks_again() {
+        let mut s = Screen::default();
+        s.on_paste("  sessionKey=abc \n");
+        assert_eq!(s.on_key(key(KeyCode::Enter)), Step::Submit("abc".into()));
+        assert!(s.checking && s.input.is_empty());
+        assert!(rendered(&s, 80, 10).contains(CHECKING));
+        assert_eq!(s.on_key(key(KeyCode::Esc)), Step::Stay); // waits for the check
+        assert!(!s.checked(Err(WRONG_KEY.into())));
+        assert!(rendered(&s, 80, 10).contains(WRONG_KEY));
+        assert_eq!(s.on_key(key(KeyCode::Enter)), Step::Stay); // nothing typed
+        assert_eq!(s.on_key(key(KeyCode::Esc)), Step::Cancel);
+        assert_eq!(s.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)), Step::Quit);
+        assert!(s.checked(Ok(())));
+    }
+}

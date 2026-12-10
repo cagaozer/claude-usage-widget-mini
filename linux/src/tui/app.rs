@@ -23,6 +23,7 @@ use usage_core::view::AppState;
 
 use super::menu::ConsoleMenu;
 use super::place::{fills, from_stored, nudge, place, to_stored, Spot};
+use super::signin;
 use super::render::{box_height, close_cell, draw, Glyphs, BOX_W};
 use super::term::{install_panic_hook, TerminalGuard};
 
@@ -34,6 +35,8 @@ const TICK: Duration = Duration::from_millis(250);
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RunOpts {
     pub demo: bool,
+    /// Open the paste sign-in screen right away (`--sign-in`).
+    pub sign_in: bool,
     pub quit_after: Option<f64>,
     pub panic_after: Option<f64>,
 }
@@ -55,6 +58,8 @@ struct App {
     menu_rect: Rect,
     term: (u16, u16),
     quit: bool,
+    /// Set by the `s` key or the menu; the loop opens the screen (it owns the terminal).
+    want_sign_in: bool,
 }
 
 pub fn run(store: Box<dyn SessionStore>, opts: RunOpts) -> ExitCode {
@@ -158,6 +163,7 @@ fn event_loop(ctl: Controller, rx: &mpsc::Receiver<(u64, Event)>, stop: &AtomicB
         menu_rect: Rect::default(),
         term: (0, 0),
         quit: false,
+        want_sign_in: opts.sign_in,
     };
     let started = Instant::now();
     let quit_at = after(opts.quit_after, started);
@@ -175,6 +181,14 @@ fn event_loop(ctl: Controller, rx: &mpsc::Receiver<(u64, Event)>, stop: &AtomicB
         if panic_at.is_some_and(|t| Instant::now() >= t) {
             panic!("--panic-after: deliberate panic to test terminal restore");
         }
+        if std::mem::take(&mut app.want_sign_in) {
+            if let Some(session) = signin::run_screen(&mut terminal, stop) {
+                app.ctl.signed_in(session);
+            }
+            terminal.clear()?; // the box is drawn over a clean screen again
+            dirty = true;
+            continue;
+        }
         if dirty {
             terminal.draw(|f| app.draw(f))?;
             dirty = false;
@@ -183,7 +197,7 @@ fn event_loop(ctl: Controller, rx: &mpsc::Receiver<(u64, Event)>, stop: &AtomicB
             // Take everything that is waiting, then draw once.
             loop {
                 dirty |= app.on_terminal(event::read()?);
-                if app.quit || !event::poll(Duration::ZERO)? {
+                if app.quit || app.want_sign_in || !event::poll(Duration::ZERO)? {
                     break;
                 }
             }
@@ -306,8 +320,9 @@ impl App {
         }
     }
 
-    /// The paste sign-in screen arrives with the next task; until then there is nothing to open.
-    fn begin_sign_in(&mut self) {}
+    fn begin_sign_in(&mut self) {
+        self.want_sign_in = true;
+    }
 
     fn move_box(&mut self, (dx, dy): (i16, i16)) {
         if !self.movable() {
@@ -412,6 +427,7 @@ mod tests {
             menu_rect: Rect::default(),
             term: (100, 30),
             quit: false,
+            want_sign_in: false,
         };
         // Draw once so the box has a place, as the loop does before reading input.
         let mut t = Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
@@ -482,6 +498,23 @@ mod tests {
         a.on_terminal(key(KeyCode::Enter));
         assert!(a.menu.is_none());
         assert_eq!(a.ctl.settings.interval_secs, 120);
+    }
+
+    #[test]
+    fn s_key_and_the_menu_entry_open_the_sign_in_screen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(dir.path());
+        a.on_terminal(key(KeyCode::Char('s')));
+        assert!(std::mem::take(&mut a.want_sign_in) && !a.quit);
+        a.on_terminal(key(KeyCode::Char('m')));
+        for _ in 0..30 {
+            if matches!(a.menu.as_ref().unwrap().chosen(), Action::SignIn) {
+                break;
+            }
+            a.on_terminal(key(KeyCode::Down));
+        }
+        a.on_terminal(key(KeyCode::Enter));
+        assert!(a.menu.is_none() && a.want_sign_in);
     }
 
     #[test]

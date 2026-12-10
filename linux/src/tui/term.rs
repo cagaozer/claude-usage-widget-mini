@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crossterm::{
     cursor::{Hide, Show},
-    event::{DisableMouseCapture, EnableMouseCapture},
+    event::{DisableBracketedPaste, DisableMouseCapture, EnableMouseCapture},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -34,10 +34,10 @@ impl Drop for TerminalGuard {
     }
 }
 
-/// Write the sequences that undo `enter` (mouse capture off, cursor back, main screen back).
+/// Write the sequences that undo `enter` (bracketed paste off, mouse capture off, cursor back, main screen back).
 /// The main screen comes last so the output ends on it.
 pub fn restore_to(w: &mut impl Write) -> io::Result<()> {
-    execute!(w, DisableMouseCapture, Show, LeaveAlternateScreen)
+    execute!(w, DisableBracketedPaste, DisableMouseCapture, Show, LeaveAlternateScreen)
 }
 
 /// Give the terminal back. Idempotent; does nothing if we never took it.
@@ -92,7 +92,7 @@ mod tests {
         restore_to(&mut b).unwrap();
         assert_eq!(a, b);
         let s = String::from_utf8(a).unwrap();
-        for seq in ["\x1b[?1049l", "\x1b[?1000l", "\x1b[?25h"] {
+        for seq in ["\x1b[?1049l", "\x1b[?1000l", "\x1b[?25h", "\x1b[?2004l"] {
             assert!(s.contains(seq), "missing {seq:?} in {s:?}");
         }
         assert!(s.ends_with("\x1b[?1049l"), "main screen must come last: {s:?}");
