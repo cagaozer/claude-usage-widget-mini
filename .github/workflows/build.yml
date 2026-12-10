@@ -143,11 +143,11 @@ jobs:
         run: |
           cargo build -p claude_usage_widget_linux -p claude_usage_widget_linux_gui
           xvfb-run -a target/debug/claude-usage-widget-gui --demo --quit-after 3
-          # The console runs until told to stop; SIGHUP after 3 s must end it cleanly
-          # (timeout then reports 124, anything else is a crash or a hang).
-          rc=0
-          script -qfec "timeout -s HUP 3 target/debug/claude-usage-widget --tui --demo" /dev/null || rc=$?
-          [ "$rc" -eq 124 ] || { echo "console smoke exited with $rc"; exit 1; }
+          # The console runs until told to stop. It needs a terminal of some size, so a
+          # pty is set to 100x30; SIGHUP after 3 s must end it cleanly (exit 0, with
+          # --preserve-status passing its status through) and it must have drawn the box.
+          script -qfec "stty cols 100 rows 30; timeout --foreground --preserve-status -k 5 -s HUP 3 target/debug/claude-usage-widget --tui --demo" /dev/null > console-smoke.log
+          grep -q 'Claude usage' console-smoke.log
       - name: Package
         run: scripts/linux-package.sh
       - uses: actions/upload-artifact@v4
