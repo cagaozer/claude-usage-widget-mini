@@ -8,21 +8,25 @@ use crate::dpapi_store::DpapiStore;
 use crate::gdi::{rgb, Brush, Font, MemDc, Selected};
 use crate::paths::app_dir;
 use std::process::ExitCode;
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use usage_core::about;
 use usage_core::controller::{Controller, Effect};
 use usage_core::fetcher::Event;
 use usage_core::geometry::{clamp_to_work_areas, default_position, Rect};
-use usage_core::layout::{self, content_height, level_color, CLOSE, COL_BAR, COL_LABEL, COL_PCT, COL_REMAIN, NOTE_H, PAD, ROW_H, W};
+use usage_core::layout::{self, content_height, CLOSE, COL_BAR, COL_LABEL, COL_PCT, COL_REMAIN, NOTE_H, PAD, ROW_H, W};
 use usage_core::menu::{build_menu, menu_action, Action, MenuEntry, MenuItem, MenuSnapshot};
 use usage_core::session::Session;
 use usage_core::settings::Settings;
-use usage_core::view::{AppState, Status, ViewModel};
+use usage_core::update::{self, UpdateStatus};
+use usage_core::view::{attention, AppState, Status, ViewModel};
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// A message number unique to `name`, system-wide. The widget's own messages use these,
@@ -46,6 +50,20 @@ fn wm_signin() -> u32 {
     static ID: OnceLock<u32> = OnceLock::new();
     *ID.get_or_init(|| registered(w!("ClaudeUsageWidget.SignIn"), WM_APP + 2))
 }
+/// Posted by the update-check thread; the result waits in `UPDATE_RESULT`.
+fn wm_update() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    *ID.get_or_init(|| registered(w!("ClaudeUsageWidget.UpdateResult"), WM_APP + 3))
+}
+
+/// Set while an About box is open or an update check is running, so a second About
+/// can't open on top (the boxes run nested message loops).
+static ABOUT_BUSY: AtomicBool = AtomicBool::new(false);
+/// The update check's answer, handed from the worker thread to the UI thread.
+static UPDATE_RESULT: Mutex<Option<UpdateStatus>> = Mutex::new(None);
+
+const ABOUT_TITLE: &str = "About Claude Usage Widget";
+
 /// Repaints once a minute so the countdowns stay current between fetches.
 const TIMER_COUNTDOWN: usize = 1;
 /// Checks once a second that no other window has pushed the widget out of the
@@ -72,6 +90,8 @@ struct App {
     ctl: Controller,
     sign_in: SignIn,
     dpi: u32,
+    /// Whether Windows is in dark mode; only matters for the "Match system" theme.
+    system_dark: bool,
     font: Font,
     font_bold: Font,
 }
@@ -169,9 +189,10 @@ impl App {
         // Draw into an off-screen bitmap, then copy it in one go (no flicker).
         let mem = MemDc::new(hdc, w, h);
         let dc = mem.dc;
-        let (text_c, dim_c) = (color(layout::TEXT), color(layout::DIM));
+        let pal = layout::palette(self.ctl.settings.theme, self.system_dark);
+        let (text_c, dim_c) = (color(pal.text), color(pal.dim));
         unsafe {
-            let bg = Brush::solid(color(layout::BG));
+            let bg = Brush::solid(color(pal.bg));
             FillRect(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, bg.0);
             SetBkMode(dc, TRANSPARENT);
             let _sel = Selected::font(dc, &self.font);
@@ -189,7 +210,7 @@ impl App {
                 ViewModel::Rows { rows, status, note } => {
                     let stale = status == Status::Stale;
                     let text = if stale { dim_c } else { text_c };
-                    let track = Brush::solid(color(layout::TRACK));
+                    let track = Brush::solid(color(pal.track));
                     for (i, row) in rows.iter().enumerate() {
                         let top = self.s(PAD + ROW_H * i as i32);
                         let bottom = top + self.s(ROW_H);
@@ -208,7 +229,7 @@ impl App {
                             right: bar.left + ((bar.right - bar.left) as f64 * row.fill).round() as i32,
                             ..bar
                         };
-                        let fill = Brush::solid(color(level_color(row.level, stale)));
+                        let fill = Brush::solid(color(pal.level(row.level, stale)));
                         FillRect(dc, &filled, fill.0);
 
                         draw_text(dc, &row.pct_text, cell(COL_PCT.0, COL_PCT.1), DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
@@ -221,6 +242,15 @@ impl App {
                         let rc = RECT { left: self.s(PAD), top, right: w - self.s(PAD), bottom: top + self.s(NOTE_H) };
                         draw_text(dc, &n, rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                     }
+                }
+            }
+            if attention(&self.ctl.state) {
+                // Signed out: a 2 px accent frame just inside the window edge.
+                let frame = Brush::solid(color(pal.accent));
+                let mut rc = RECT { left: 0, top: 0, right: w, bottom: h };
+                for _ in 0..self.s(2).max(2) {
+                    FrameRect(dc, &rc, frame.0);
+                    rc = RECT { left: rc.left + 1, top: rc.top + 1, right: rc.right - 1, bottom: rc.bottom - 1 };
                 }
             }
             let _ = BitBlt(hdc, 0, 0, w, h, Some(dc), 0, 0, SRCCOPY);
@@ -283,6 +313,7 @@ fn show_menu(hwnd: HWND, x: i32, y: i32) {
     match menu_action(cmd, &snap) {
         Action::SignIn => begin_sign_in(hwnd),
         Action::Quit => quit(hwnd),
+        Action::About => show_about(hwnd),
         action => {
             if let Some(a) = unsafe { app(hwnd) } {
                 let fx = a.ctl.apply(action);
@@ -312,6 +343,62 @@ fn begin_sign_in(hwnd: HWND) {
         None => a.ctl.set_state(AppState::SignedOut),
     };
     a.run_effects(fx);
+}
+
+/// NUL-terminated UTF-16 for the Win32 text parameters.
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+/// Show a message box owned by the widget. Returns true if the user chose Yes.
+/// Nested message loop: callers must not hold `&App` across this.
+fn message_box(hwnd: HWND, text: &str, style: MESSAGEBOX_STYLE) -> bool {
+    let (text, title) = (wide(text), wide(ABOUT_TITLE));
+    let r = unsafe { MessageBoxW(Some(hwnd), PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), style | MB_ICONINFORMATION | MB_TOPMOST) };
+    r == IDYES
+}
+
+/// The About box, then (if the user agrees) an update check on a worker thread whose
+/// answer comes back as `wm_update()`.
+fn show_about(hwnd: HWND) {
+    if ABOUT_BUSY.swap(true, Ordering::SeqCst) {
+        return; // one About flow at a time
+    }
+    let text = format!("{}\n\nCheck for updates now?", about::about_text());
+    if !message_box(hwnd, &text, MB_YESNO) {
+        ABOUT_BUSY.store(false, Ordering::SeqCst);
+        return;
+    }
+    let raw = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let status = update::check();
+        *UPDATE_RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
+        let posted = unsafe { PostMessageW(Some(HWND(raw as *mut _)), wm_update(), WPARAM(0), LPARAM(0)) };
+        if posted.is_err() {
+            // The window is gone; nobody will show the answer.
+            UPDATE_RESULT.lock().unwrap_or_else(|e| e.into_inner()).take();
+            ABOUT_BUSY.store(false, Ordering::SeqCst);
+        }
+    });
+}
+
+/// Show the update check's answer; offer the download page when there is a new version.
+fn show_update_result(hwnd: HWND) {
+    let Some(status) = UPDATE_RESULT.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    let message = status.message();
+    if matches!(status, UpdateStatus::Available { .. }) {
+        if message_box(hwnd, &format!("{message}\n\nOpen the download page?"), MB_YESNO) {
+            // `url()` is the release page (checked by core) or the releases list; opened
+            // directly by the shell, never through a command line.
+            let url = wide(status.url());
+            unsafe {
+                let _ = ShellExecuteW(Some(hwnd), w!("open"), PCWSTR(url.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+            }
+        }
+    } else {
+        message_box(hwnd, &message, MB_OK);
+    }
+    ABOUT_BUSY.store(false, Ordering::SeqCst);
 }
 
 fn quit(hwnd: HWND) {
@@ -429,6 +516,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 begin_sign_in(hwnd);
                 LRESULT(0)
             }
+            m if m == wm_update() => {
+                show_update_result(hwnd);
+                LRESULT(0)
+            }
             WM_NCLBUTTONDBLCLK => LRESULT(0), // no maximize on double-click
             WM_NCRBUTTONUP | WM_RBUTTONUP => {
                 let mut pt = POINT::default();
@@ -484,6 +575,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_SETTINGCHANGE if wp.0 as u32 == SPI_SETWORKAREA.0 => {
                 a.keep_on_screen();
+                LRESULT(0)
+            }
+            // The user switched between light and dark mode.
+            WM_SETTINGCHANGE if crate::theme::is_color_change_message(lp.0) => {
+                a.system_dark = crate::theme::system_is_dark();
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
             WM_ENDSESSION => {
@@ -598,6 +695,7 @@ fn create_widget(instance: HINSTANCE, settings: Settings, dir: std::path::PathBu
             ctl,
             sign_in,
             dpi,
+            system_dark: crate::theme::system_is_dark(),
             font: Font::segoe(12, false),
             font_bold: Font::segoe(12, true),
         });
@@ -731,6 +829,19 @@ mod tests {
         unsafe {
             SendMessageW(w.hwnd, WM_APP + 1, Some(WPARAM(0)), Some(LPARAM(0)));
             SendMessageW(w.hwnd, WM_APP + 1, Some(WPARAM(0)), Some(LPARAM(0x1234_5678)));
+        }
+        assert!(alive(w.hwnd));
+    }
+
+    #[test]
+    fn colour_scheme_change_and_stray_update_message_are_handled() {
+        let w = test_widget();
+        let setting: Vec<u16> = "ImmersiveColorSet\0".encode_utf16().collect();
+        unsafe {
+            SendMessageW(w.hwnd, WM_SETTINGCHANGE, Some(WPARAM(0)), Some(LPARAM(setting.as_ptr() as isize)));
+            SendMessageW(w.hwnd, WM_SETTINGCHANGE, Some(WPARAM(0)), Some(LPARAM(0)));
+            // No result is waiting, so this must not show a box (it would block the test).
+            SendMessageW(w.hwnd, wm_update(), Some(WPARAM(0)), Some(LPARAM(0)));
         }
         assert!(alive(w.hwnd));
     }
