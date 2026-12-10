@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use gtk::glib::{self, ControlFlow};
 use gtk::prelude::*;
-use gtk::cairo;
+use gtk::{cairo, gdk};
 use usage_core::controller::{Controller, Effect, Sink};
 use usage_core::fetcher::Event;
 use usage_core::geometry::{clamp_to_work_areas, default_position};
@@ -79,18 +79,28 @@ struct PosTracker {
     dragging: bool,
     /// Bumped on every press and drag step; a timer only acts if nothing newer happened.
     gen: u64,
+    /// Timer rounds in a row that found the button still held (reset by any new step).
+    holds: u32,
 }
 
-/// What a settled timer found.
+/// Give up waiting for a held button after this many timer rounds (about a minute), so a
+/// button the pointer query wrongly reports as held can't keep a drag open forever.
+const MAX_HOLDS: u32 = 120;
+
+/// What a timer found.
 #[derive(Debug, PartialEq)]
-struct Settled {
-    /// The dragged-to position to write, if it differs from what is saved.
-    save: Option<(i32, i32)>,
+enum Due {
+    /// Something newer happened since; this timer is obsolete.
+    Stale,
+    /// The button is still down (a pause mid-drag): keep the drag open, check again later.
+    Held,
+    /// The drag is over. The dragged-to position to write, if it differs from what is saved.
+    Settled { save: Option<(i32, i32)> },
 }
 
 impl PosTracker {
     fn new(at: (i32, i32)) -> Self {
-        Self { live: Some(at), wanted: Some(at), saved: Some(at), dragging: false, gen: 0 }
+        Self { live: Some(at), wanted: Some(at), saved: Some(at), dragging: false, gen: 0, holds: 0 }
     }
 
     /// The user pressed the panel and a window-manager drag starts. Returns the generation
@@ -98,6 +108,7 @@ impl PosTracker {
     fn press(&mut self) -> u64 {
         self.dragging = true;
         self.gen += 1;
+        self.holds = 0;
         self.gen
     }
 
@@ -115,16 +126,22 @@ impl PosTracker {
         }
         self.wanted = Some(p);
         self.gen += 1;
+        self.holds = 0;
         Some(self.gen)
     }
 
-    /// The timer for `gen` fired. `None` if something newer happened since (still moving).
-    fn due(&mut self, gen: u64) -> Option<Settled> {
+    /// The timer for `gen` fired; `button_held` is whether the pointer button is still down.
+    /// A pause in the middle of a drag keeps it open, so the final drop spot is still saved.
+    fn due(&mut self, gen: u64, button_held: bool) -> Due {
         if gen != self.gen {
-            return None;
+            return Due::Stale;
+        }
+        if button_held && self.dragging && self.holds < MAX_HOLDS {
+            self.holds += 1;
+            return Due::Held;
         }
         self.dragging = false;
-        Some(Settled { save: self.flush() })
+        Due::Settled { save: self.flush() }
     }
 
     /// The position to write now (when the drag settles, or at quit), if it changed.
@@ -394,20 +411,34 @@ pub fn on_configure(pos: (i32, i32)) {
     settle_after(gen, SAVE_DELAY);
 }
 
-/// After `delay` without anything newer: end the drag and write its position.
+/// After `delay` without anything newer: if the button is still down, wait some more;
+/// otherwise end the drag and write its position.
 fn settle_after(gen: u64, delay: Duration) {
     glib::timeout_add_local_once(delay, move || {
-        let settled = with_app(|a| {
-            let s = a.track.due(gen);
-            if let Some(Settled { save: Some(p) }) = s {
+        let held = button_held();
+        let due = with_app(|a| {
+            let d = a.track.due(gen, held);
+            if let Due::Settled { save: Some(p) } = d {
                 a.write_position(p);
             }
-            s.is_some()
+            d
         });
-        if settled == Some(true) {
-            keep_on_screen(); // a monitor change during the drag was put off
+        match due {
+            Some(Due::Held) => settle_after(gen, SAVE_DELAY),
+            Some(Due::Settled { .. }) => keep_on_screen(), // a monitor change during the drag was put off
+            _ => {}
         }
     });
+}
+
+/// Whether the left pointer button is down right now.
+fn button_held() -> bool {
+    let Some(window) = with_app(|a| a.window.clone()) else { return false };
+    let pointer = gdk::Display::default().and_then(|d| d.default_seat()).and_then(|s| s.pointer());
+    match (WidgetExt::window(&window), pointer) {
+        (Some(w), Some(p)) => w.device_position(&p).3.contains(gdk::ModifierType::BUTTON1_MASK),
+        _ => false,
+    }
 }
 
 impl App {
@@ -469,8 +500,8 @@ mod tests {
         t.press();
         let g1 = t.configured((20, 20)).unwrap();
         let g2 = t.configured((30, 30)).unwrap();
-        assert_eq!(t.due(g1), None, "an older timer must not save mid-drag");
-        assert_eq!(t.due(g2), Some(Settled { save: Some((30, 30)) }));
+        assert_eq!(t.due(g1, false), Due::Stale, "an older timer must not save mid-drag");
+        assert_eq!(t.due(g2, false), Due::Settled { save: Some((30, 30)) });
         assert!(t.may_clamp());
         assert_eq!(t.flush(), None, "nothing new to write");
     }
@@ -498,7 +529,7 @@ mod tests {
         let mut t = PosTracker::new((10, 10));
         let g = drag(&mut t, &[(1000, 100)]);
         assert!(!t.may_clamp(), "a re-clamp mid-drag would replace the spot the user chose");
-        assert_eq!(t.due(g), Some(Settled { save: Some((1000, 100)) }));
+        assert_eq!(t.due(g, false), Due::Settled { save: Some((1000, 100)) });
         assert!(t.may_clamp(), "and is allowed again once it settles");
     }
 
@@ -507,14 +538,14 @@ mod tests {
         let mut t = PosTracker::new((1000, 100));
         t.configured((548, 100));
         let g = drag(&mut t, &[(300, 200)]);
-        assert_eq!(t.due(g), Some(Settled { save: Some((300, 200)) }));
+        assert_eq!(t.due(g, false), Due::Settled { save: Some((300, 200)) });
     }
 
     #[test]
     fn a_press_without_movement_saves_nothing() {
         let mut t = PosTracker::new((10, 10));
         let g = t.press();
-        assert_eq!(t.due(g), Some(Settled { save: None }));
+        assert_eq!(t.due(g, false), Due::Settled { save: None });
         assert!(t.may_clamp(), "the press no longer counts as a drag");
         assert_eq!(t.configured((5, 5)), None, "a later move is not a drag");
         assert_eq!(t.flush(), None);
@@ -525,5 +556,45 @@ mod tests {
         let mut t = PosTracker::new((10, 10));
         drag(&mut t, &[(40, 40)]);
         assert_eq!(t.flush(), Some((40, 40)));
+    }
+
+    #[test]
+    fn a_pause_with_the_button_held_keeps_the_drag_open() {
+        let mut t = PosTracker::new((10, 10));
+        let g = drag(&mut t, &[(100, 100)]);
+        assert_eq!(t.due(g, true), Due::Held, "paused, but the button is down");
+        assert!(!t.may_clamp());
+        // The drag goes on after the pause: the drop spot is what gets saved.
+        let g2 = t.configured((300, 250)).expect("still a drag step");
+        assert_eq!(t.due(g, true), Due::Stale);
+        assert_eq!(t.due(g2, false), Due::Settled { save: Some((300, 250)) });
+    }
+
+    #[test]
+    fn a_press_held_past_the_grace_then_dragged_is_saved() {
+        let mut t = PosTracker::new((10, 10));
+        let g = t.press();
+        assert_eq!(t.due(g, true), Due::Held);
+        let g2 = t.configured((70, 80)).unwrap();
+        assert_eq!(t.due(g2, false), Due::Settled { save: Some((70, 80)) });
+    }
+
+    #[test]
+    fn release_after_a_pause_settles_and_saves() {
+        let mut t = PosTracker::new((10, 10));
+        let g = drag(&mut t, &[(100, 100)]);
+        assert_eq!(t.due(g, true), Due::Held);
+        assert_eq!(t.due(g, false), Due::Settled { save: Some((100, 100)) });
+        assert!(t.may_clamp());
+    }
+
+    #[test]
+    fn a_stuck_button_cannot_hold_a_drag_open_forever() {
+        let mut t = PosTracker::new((10, 10));
+        let g = drag(&mut t, &[(100, 100)]);
+        for _ in 0..MAX_HOLDS {
+            assert_eq!(t.due(g, true), Due::Held);
+        }
+        assert_eq!(t.due(g, true), Due::Settled { save: Some((100, 100)) });
     }
 }
