@@ -81,9 +81,10 @@ impl<B: SecretBackend> LinuxStore<B> {
         self.dir.as_ref().map(|d| d.join(FILE_NAME))
     }
 
-    fn keyring_copy(&self) -> Option<Stored> {
-        let json = self.backend.get().ok()??;
-        serde_json::from_str(&json).ok()
+    /// The keyring's copy, or why there is none. Only `Unavailable` (no keyring at all)
+    /// lets the caller fall back to the file.
+    fn keyring_copy(&self) -> Result<Option<Stored>, SecretError> {
+        Ok(self.backend.get()?.and_then(|json| serde_json::from_str(&json).ok()))
     }
 
     fn file_copy(&self) -> Option<Stored> {
@@ -94,17 +95,34 @@ impl<B: SecretBackend> LinuxStore<B> {
     fn write_file(&self, json: &str) -> io::Result<()> {
         let path = self.file_path().ok_or_else(|| io::Error::other("no config directory"))?;
         let tmp = path.with_extension("json.tmp");
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-        f.write_all(json.as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, &path)
+        // A leftover tmp keeps its old (maybe wider) mode when reopened, so start from nothing.
+        let _ = std::fs::remove_file(&tmp);
+        let result = (|| {
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+            f.write_all(json.as_bytes())?;
+            f.sync_all()?;
+            drop(f);
+            std::fs::rename(&tmp, &path)
+        })();
+        if result.is_err() {
+            // Don't leave a copy of the key behind under the tmp name.
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result
     }
 }
 
 impl<B: SecretBackend> SessionStore for LinuxStore<B> {
     fn load(&self) -> Option<Session> {
-        let best = match (self.keyring_copy(), self.file_copy()) {
+        let keyring = match self.keyring_copy() {
+            Ok(k) => k,
+            // No keyring at all: the file is the only store.
+            Err(SecretError::Unavailable) => None,
+            // A keyring exists but is locked or failing: a plain file may predate it and
+            // hold an old key, so don't let it stand in.
+            Err(_) => return None,
+        };
+        let best = match (keyring, self.file_copy()) {
             (Some(k), Some(f)) => Some(if f.saved_at > k.saved_at { f } else { k }),
             (k, f) => k.or(f),
         }?;
@@ -120,7 +138,9 @@ impl<B: SecretBackend> SessionStore for LinuxStore<B> {
         let json = serde_json::to_string(&stored).map_err(io::Error::other)?;
         match self.backend.set(&json) {
             Ok(()) => {
-                // The keyring now has the freshest copy; drop any older plain file.
+                // The keyring now has the freshest copy; drop any older plain file. If the
+                // removal fails the save still succeeded, and the leftover is harmless:
+                // `load` compares timestamps, so the (newer) keyring copy wins.
                 if let Some(p) = self.file_path() {
                     let _ = std::fs::remove_file(p);
                 }
@@ -134,6 +154,8 @@ impl<B: SecretBackend> SessionStore for LinuxStore<B> {
     }
 
     fn clear(&self) {
+        // Keyring errors are ignored on purpose: with no keyring (or a locked one) there is
+        // nothing we can delete, and signing out must still remove the file copy below.
         let _ = self.backend.delete();
         if let Some(p) = self.file_path() {
             let _ = std::fs::remove_file(p);
@@ -264,6 +286,39 @@ mod tests {
         assert_eq!(st.load(), None);
         *st.backend.slot.borrow_mut() = Some(stored_json("A", 1));
         assert_eq!(st.load().unwrap().session_key, "A");
+    }
+
+    #[test]
+    fn denied_keyring_ignores_stale_file() {
+        // A keyring exists but is locked/refused: a leftover plain file must not stand in for it.
+        let (tmp, st) = store(FakeSecret::failing(SecretError::Denied));
+        std::fs::write(tmp.path().join("session.json"), stored_json("stale", 1)).unwrap();
+        assert_eq!(st.load(), None);
+        *st.backend.err.borrow_mut() = Some(SecretError::Other("boom".into()));
+        assert_eq!(st.load(), None);
+        *st.backend.err.borrow_mut() = Some(SecretError::Unavailable);
+        assert_eq!(st.load().unwrap().session_key, "stale");
+    }
+
+    #[test]
+    fn stale_wide_tmp_cannot_leak_key() {
+        let (tmp, st) = store(FakeSecret::failing(SecretError::Unavailable));
+        let tmp_file = tmp.path().join("session.json.tmp");
+        std::fs::write(&tmp_file, "old").unwrap();
+        std::fs::set_permissions(&tmp_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        st.save(&session("k")).unwrap();
+        let p = tmp.path().join("session.json");
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(!tmp_file.exists());
+    }
+
+    #[test]
+    fn failed_rename_removes_tmp() {
+        let (tmp, st) = store(FakeSecret::failing(SecretError::Unavailable));
+        // A directory at the target makes the rename fail.
+        std::fs::create_dir(tmp.path().join("session.json")).unwrap();
+        assert!(st.save(&session("k")).is_err());
+        assert!(!tmp.path().join("session.json.tmp").exists());
     }
 
     #[test]
