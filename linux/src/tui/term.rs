@@ -51,21 +51,22 @@ pub fn restore() {
 
 /// Restore the terminal before the previous panic hook prints, so the message lands on
 /// the normal screen in cooked mode instead of being swallowed or garbled.
-/// Only the thread that owns the terminal gives it back: a panic on a worker thread
-/// (the fetcher) must not drop the alternate screen while the loop keeps drawing.
+/// Restore before the previous hook prints (see `should_restore` for which panics).
 pub fn install_panic_hook() {
     let owner = std::thread::current().id();
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if should_restore(owner, std::thread::current().id()) {
+        if should_restore(owner, std::thread::current().id(), cfg!(panic = "abort")) {
             restore();
         }
         previous(info);
     }));
 }
 
-fn should_restore(owner: std::thread::ThreadId, panicking: std::thread::ThreadId) -> bool {
-    owner == panicking
+/// With `panic = "abort"` the process dies right after the hook, so any thread's panic
+/// must restore; when unwinding, only the owner's (the loop keeps running otherwise).
+fn should_restore(owner: std::thread::ThreadId, panicking: std::thread::ThreadId, aborts: bool) -> bool {
+    aborts || owner == panicking
 }
 
 #[cfg(test)]
@@ -75,9 +76,12 @@ mod tests {
     #[test]
     fn only_the_owning_thread_restores() {
         let me = std::thread::current().id();
-        assert!(should_restore(me, me));
+        assert!(should_restore(me, me, false));
         let other = std::thread::spawn(|| std::thread::current().id()).join().unwrap();
-        assert!(!should_restore(me, other));
+        assert!(!should_restore(me, other, false));
+        // Panics abort the process in release builds: any thread must give the terminal back.
+        assert!(should_restore(me, other, true));
+        assert!(should_restore(me, me, true));
     }
 
     #[test]

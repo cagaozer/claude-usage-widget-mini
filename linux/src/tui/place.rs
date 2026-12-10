@@ -20,10 +20,15 @@ fn clamp_spot(spot: Spot, term: (u16, u16), size: (u16, u16)) -> Spot {
     }
 }
 
+/// Whether the terminal is about the box's size, so the box simply fills it.
+pub fn fills(term: (u16, u16), size: (u16, u16)) -> bool {
+    term.0 <= size.0.saturating_add(FILL_SLACK.0) && term.1 <= size.1.saturating_add(FILL_SLACK.1)
+}
+
 /// The rectangle for the box. A terminal (pane) about the box's size is filled
 /// completely; a bigger one gets the box at `saved` (kept inside), default top-right.
 pub fn place(term: (u16, u16), size: (u16, u16), saved: Option<Spot>) -> Rect {
-    if term.0 <= size.0.saturating_add(FILL_SLACK.0) && term.1 <= size.1.saturating_add(FILL_SLACK.1) {
+    if fills(term, size) {
         return Rect::new(0, 0, term.0, term.1);
     }
     let default = Spot { x: term.0.saturating_sub(size.0), y: 0 };

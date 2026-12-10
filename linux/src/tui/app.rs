@@ -22,7 +22,7 @@ use usage_core::settings::Settings;
 use usage_core::view::AppState;
 
 use super::menu::ConsoleMenu;
-use super::place::{from_stored, nudge, place, to_stored, Spot};
+use super::place::{fills, from_stored, nudge, place, to_stored, Spot};
 use super::render::{box_height, close_cell, draw, Glyphs, BOX_W};
 use super::term::{install_panic_hook, TerminalGuard};
 
@@ -238,9 +238,9 @@ impl App {
         self.ctl.settings.pos = Some(to_stored(s, self.term, size));
     }
 
-    /// The box is drawn at its own size, not stretched to fill a box-sized pane.
+    /// The box has a spot of its own (the pane is bigger than the box, not filled by it).
     fn movable(&self) -> bool {
-        (self.box_rect.width, self.box_rect.height) == self.box_size(Utc::now())
+        !fills(self.term, self.box_size(Utc::now()))
     }
 
     /// Handle one terminal event; true if what is shown may have changed.
@@ -569,5 +569,18 @@ mod tests {
         let ctl = start_controller(dir.path().to_path_buf(), Box::new(real.clone()), Arc::new(|_, _| {}), false);
         assert_eq!(real.0.load(Ordering::SeqCst), 1);
         drop(ctl);
+    }
+
+    #[test]
+    fn a_wide_but_short_pane_still_moves_the_box_sideways() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(dir.path());
+        a.term = (100, 3);
+        let mut t = Terminal::new(ratatui::backend::TestBackend::new(100, 3)).unwrap();
+        t.draw(|f| a.draw(f)).unwrap();
+        let x = a.box_rect.x;
+        a.on_terminal(key(KeyCode::Left));
+        assert_eq!(a.box_rect.x, x - 1);
+        assert!(a.ctl.settings.pos.is_some());
     }
 }
