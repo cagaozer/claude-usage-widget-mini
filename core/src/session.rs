@@ -20,8 +20,9 @@ impl std::fmt::Debug for Session {
     }
 }
 
-/// Platform storage for the session. Implementations must keep the key encrypted or in
-/// the OS credential store, never in plain text.
+/// Platform storage for the session. Implementations keep the key in the OS credential
+/// store or encrypted; where no secure store exists (Linux servers), a file readable only
+/// by the user is acceptable.
 pub trait SessionStore {
     fn load(&self) -> Option<Session>;
     fn save(&self, s: &Session) -> io::Result<()>;

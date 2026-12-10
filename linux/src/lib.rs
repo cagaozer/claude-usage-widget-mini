@@ -7,3 +7,5 @@
 pub mod face;
 #[cfg(target_os = "linux")]
 pub mod paths;
+#[cfg(target_os = "linux")]
+pub mod store;
