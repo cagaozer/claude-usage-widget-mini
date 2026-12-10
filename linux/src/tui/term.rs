@@ -51,6 +51,36 @@ pub fn restore() {
 
 /// Restore the terminal before the previous panic hook prints, so the message lands on
 /// the normal screen in cooked mode instead of being swallowed or garbled.
+/// Exit status when the terminal went away underneath us.
+pub const EXIT_TERMINAL_LOST: i32 = 129;
+
+/// Start a thread that ends the process when the terminal disappears (tmux session
+/// killed, pty master closed) without any signal reaching us. The input reader inside
+/// crossterm retries end-of-file forever, so the main loop can never be relied on to
+/// notice. The thread sleeps in `poll(2)` (a hung-up pty slave reports POLLHUP at once)
+/// and leaves with `_exit`: there is no terminal left to restore or write to.
+pub fn spawn_watchdog() {
+    let _ = std::thread::Builder::new().name("terminal-watchdog".into()).spawn(|| {
+        // stdout is a terminal (checked at start); stdin too unless it was redirected.
+        let mut fds: Vec<libc::pollfd> = [0, 1]
+            .into_iter()
+            .filter(|&fd| unsafe { libc::isatty(fd) } == 1)
+            .map(|fd| libc::pollfd { fd, events: 0, revents: 0 })
+            .collect();
+        if fds.is_empty() {
+            return;
+        }
+        loop {
+            // SAFETY: `fds` is a valid array of `len` pollfd structs.
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 1000) };
+            if n > 0 && fds.iter().any(|f| f.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0) {
+                // SAFETY: `_exit` is async-signal-safe and runs no destructors.
+                unsafe { libc::_exit(EXIT_TERMINAL_LOST) };
+            }
+        }
+    });
+}
+
 /// Restore before the previous hook prints (see `should_restore` for which panics).
 pub fn install_panic_hook() {
     let owner = std::thread::current().id();

@@ -217,6 +217,7 @@ dependencies = [
  "crossterm",
  "dbus",
  "dbus-secret-service",
+ "libc",
  "ratatui",
  "serde",
  "serde_json",

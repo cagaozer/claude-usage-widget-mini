@@ -240,7 +240,14 @@ fn run_screen_with<B: Backend>(
                 }
             }
         }
-        let Ok(true) = event::poll(TICK) else { continue };
+        match event::poll(TICK) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(_) => {
+                stop.store(true, Ordering::Relaxed); // the terminal is unusable
+                return None;
+            }
+        }
         let Ok(ev) = event::read() else { return None };
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => {

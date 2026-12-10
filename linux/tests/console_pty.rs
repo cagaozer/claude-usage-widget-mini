@@ -229,3 +229,28 @@ fn esc_leaves_the_sign_in_screen_for_the_box_and_q_quits_cleanly() {
     assert!(!run.text().contains("MARKER"));
     run.assert_terminal_settings_unchanged();
 }
+
+/// A live process, not a zombie awaiting its parent.
+fn alive(pid: &str) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .map(|s| s.rsplit(") ").next().is_some_and(|rest| !rest.starts_with('Z')))
+        .unwrap_or(false)
+}
+
+/// The terminal vanishing with no signal reaching the app (tmux kill-session, a closed
+/// pty master): killing `script` outright means nobody forwards a hangup.
+#[test]
+fn exits_when_its_terminal_disappears() {
+    let mut run = Run::start("");
+    run.wait_for("the box", |t| t.contains("Claude usage"));
+    let pid = std::fs::read_to_string(&run.pid_file).unwrap().trim().to_string();
+    run.child.kill().unwrap();
+    let end = Instant::now() + Duration::from_secs(3);
+    while alive(&pid) {
+        if Instant::now() >= end {
+            let _ = Command::new("kill").args(["-KILL", &pid]).status();
+            panic!("console still running 3 s after its terminal went away");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

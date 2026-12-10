@@ -25,7 +25,7 @@ use super::menu::ConsoleMenu;
 use super::place::{fills, from_stored, nudge, place, to_stored, Spot};
 use super::signin;
 use super::render::{box_height, close_cell, draw, Glyphs, BOX_W};
-use super::term::{install_panic_hook, TerminalGuard};
+use super::term::{install_panic_hook, spawn_watchdog, TerminalGuard};
 
 /// How long to wait for input before checking signals, fetcher events and the clock.
 const TICK: Duration = Duration::from_millis(250);
@@ -99,6 +99,7 @@ pub fn run(store: Box<dyn SessionStore>, opts: RunOpts) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    spawn_watchdog();
     let result = event_loop(ctl, &rx, &stop, opts);
     drop(guard);
     match result {

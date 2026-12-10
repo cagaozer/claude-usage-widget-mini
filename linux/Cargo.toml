@@ -23,6 +23,7 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
 crossterm = "0.28"
 signal-hook = "0.3"
+libc = "0.2"
 dbus-secret-service = { version = "4", features = ["crypto-rust"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
