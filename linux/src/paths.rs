@@ -17,7 +17,7 @@ pub fn config_dir() -> Option<PathBuf> {
     config_dir_in(&base)
 }
 
-/// `<base>/claude-usage-widget`, created with mode 0700 (parents get default modes).
+/// `<base>/claude-usage-widget`, created with mode 0700 (the recursive create applies 0700 to any parents it makes too).
 pub fn config_dir_in(base: &Path) -> Option<PathBuf> {
     let dir = base.join(APP_DIR);
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;

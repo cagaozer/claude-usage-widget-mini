@@ -1,0 +1,77 @@
+Claude Usage Widget for Linux (x86_64)
+======================================
+
+The download holds two programs:
+
+  claude-usage-widget      the console face (a box in your terminal) and the
+                           launcher that picks the face to show
+  claude-usage-widget-gui  the desktop face (a small floating window)
+
+Install (per user, no root needed)
+----------------------------------
+
+  mkdir -p ~/.local/bin ~/.local/share/applications \
+           ~/.local/share/icons/hicolor/48x48/apps
+  cp claude-usage-widget claude-usage-widget-gui ~/.local/bin/
+  cp claude-usage-widget.desktop ~/.local/share/applications/
+  cp claude-usage-widget.png ~/.local/share/icons/hicolor/48x48/apps/
+
+Make sure ~/.local/bin is on your PATH (the menu entry runs
+"claude-usage-widget --gui"). Then start "Claude Usage Widget" from the
+application menu, or run "claude-usage-widget --gui" in a terminal.
+
+Only want the console? Copy just claude-usage-widget; it needs no desktop
+libraries.
+
+What runs where
+---------------
+
+  claude-usage-widget            in a terminal: the console face
+  claude-usage-widget --tui      always the console face
+  claude-usage-widget --gui      the desktop face (needs a graphical session)
+  from the app menu / autostart  the desktop face
+
+Typing the command in a terminal always gives the console face, even on a
+desktop, so a tmux or zellij pane shows the box and not a floating window.
+
+Other options: --sign-in (console: paste your session now), --sign-out,
+--help, --version.
+
+Packages for the desktop face
+-----------------------------
+
+  sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0
+
+(Ubuntu 22.04 and newer. The console face needs nothing extra.)
+
+Start at login
+--------------
+
+  mkdir -p ~/.config/autostart
+  cp claude-usage-widget.desktop ~/.config/autostart/
+
+Remove that file to stop it.
+
+In a terminal multiplexer
+-------------------------
+
+  tmux split-window -v -l 5 claude-usage-widget
+  zellij run --floating -- claude-usage-widget
+
+Where your sign-in is stored
+----------------------------
+
+The desktop face keeps your claude.ai session in the system keyring (Secret
+Service: GNOME Keyring, KWallet) and nowhere else.
+
+The console face uses the keyring when one is reachable. If none is (for
+example over SSH with no desktop session), it falls back to the file
+~/.config/claude-usage-widget/session.json, created with mode 0600. Anyone
+who can read that file - you and root - can use your session, so protect your
+account and your home folder accordingly. "claude-usage-widget --sign-out"
+removes the stored session from both places.
+
+Settings (position, opacity, ...) are kept in ~/.config/claude-usage-widget/
+(the console's in its tui/ subfolder).
+
+License: GPL-3.0-or-later (see LICENSE).

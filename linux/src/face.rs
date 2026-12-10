@@ -88,6 +88,52 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(out)
 }
 
+const GUI_NAME: &str = "claude-usage-widget-gui";
+
+/// Is this a regular file we may execute?
+fn is_executable(p: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) else { return false };
+    p.is_file() && unsafe { libc::access(c.as_ptr(), libc::X_OK) } == 0
+}
+
+/// The desktop binary: `claude-usage-widget-gui` in `beside` (the launcher's own folder),
+/// then in each `PATH` entry. Empty `PATH` entries are skipped (they would mean the
+/// current directory), and a file without the executable bit does not count.
+pub fn find_gui(beside: Option<&std::path::Path>, path: Option<&std::ffi::OsStr>) -> Option<std::path::PathBuf> {
+    let dirs = beside.map(|d| d.to_path_buf()).into_iter().chain(
+        path.into_iter().flat_map(std::env::split_paths).filter(|d| !d.as_os_str().is_empty()),
+    );
+    dirs.map(|d| d.join(GUI_NAME)).find(|p| is_executable(p))
+}
+
+/// [`find_gui`] for this process: beside the running executable, then `PATH`.
+pub fn find_gui_here() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok();
+    find_gui(exe.as_deref().and_then(|p| p.parent()), std::env::var_os("PATH").as_deref())
+}
+
+/// The arguments handed on to the desktop binary: only the debug-only flags (and their
+/// values), and only in debug builds. Release builds never forward anything.
+pub fn gui_args(argv: &[String], debug: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if !debug {
+        return out;
+    }
+    let mut it = argv.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--demo" | "--stall-source" | "--signin-smoke" => out.push(a.clone()),
+            "--signin-url" | "--quit-after" | "--panic-after" => {
+                out.push(a.clone());
+                out.extend(it.next().cloned());
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,5 +185,42 @@ mod tests {
         assert!(a.signin_smoke);
         assert_eq!(a.signin_url.as_deref(), Some("about:blank"));
         assert!(parse_args(&s(&["--signin-url"])).is_err());
+    }
+
+    #[test]
+    fn gui_args_only_in_debug() {
+        let a = s(&["--gui", "--demo", "--quit-after", "2", "--sign-in"]);
+        assert_eq!(gui_args(&a, true), s(&["--demo", "--quit-after", "2"]));
+        assert!(gui_args(&a, false).is_empty());
+    }
+
+    fn put(dir: &std::path::Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join(GUI_NAME);
+        std::fs::write(&p, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn find_gui_needs_the_executable_bit() {
+        let t = tempfile::tempdir().unwrap();
+        put(t.path(), 0o644);
+        assert_eq!(find_gui(Some(t.path()), None), None);
+        put(t.path(), 0o755);
+        assert_eq!(find_gui(Some(t.path()), None), Some(t.path().join(GUI_NAME)));
+    }
+
+    #[test]
+    fn find_gui_prefers_beside_then_path_and_skips_empty_entries() {
+        let beside = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        put(other.path(), 0o755);
+        let path = std::env::join_paths([std::path::Path::new(""), other.path()]).unwrap();
+        assert_eq!(find_gui(Some(beside.path()), Some(&path)), Some(other.path().join(GUI_NAME)));
+        put(beside.path(), 0o755);
+        assert_eq!(find_gui(Some(beside.path()), Some(&path)), Some(beside.path().join(GUI_NAME)));
+        // An empty entry alone must not match the current directory.
+        let empty = std::ffi::OsString::from("");
+        assert_eq!(find_gui(None, Some(&empty)), None);
     }
 }

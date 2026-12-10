@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Claude Usage Widget
+Comment=Shows your Claude usage limits in a small always-on-top widget
+Exec=claude-usage-widget --gui
+Icon=claude-usage-widget
+Categories=Utility;
+Terminal=false
+StartupNotify=false

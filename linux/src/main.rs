@@ -38,9 +38,10 @@ fn main() {
     }
 
     let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+    let gui = claude_usage_widget_linux::face::find_gui_here();
     let env = Env {
         display: set("DISPLAY") || set("WAYLAND_DISPLAY"),
-        gui_binary: gui_binary_available(),
+        gui_binary: gui.is_some(),
         tty: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
     };
     match choose(args.flags, env) {
@@ -56,21 +57,42 @@ fn main() {
                 _ => 1,
             });
         }
-        face => println!("{face:?}"),
+        Face::Desktop => launch_desktop(gui.expect("Desktop implies a GUI binary"), &argv, args.flags.gui && env.tty),
     }
 }
 
-/// `claude-usage-widget-gui` next to this executable, or on `PATH`.
+/// Hand over to the desktop binary. From a terminal with `--gui` it starts in its own
+/// session with no stdio and the launcher exits, so closing the terminal doesn't kill it;
+/// otherwise the launcher becomes the desktop binary (`exec`).
 #[cfg(target_os = "linux")]
-fn gui_binary_available() -> bool {
-    const NAME: &str = "claude-usage-widget-gui";
-    let beside = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join(NAME)))
-        .is_some_and(|p| p.is_file());
-    beside
-        || std::env::var_os("PATH")
-            .is_some_and(|path| std::env::split_paths(&path).any(|d| d.join(NAME).is_file()))
+fn launch_desktop(gui: std::path::PathBuf, argv: &[String], detach: bool) -> ! {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let mut cmd = Command::new(gui);
+    cmd.args(claude_usage_widget_linux::face::gui_args(argv, cfg!(debug_assertions)));
+    if detach {
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        // SAFETY: setsid is async-signal-safe and touches no Rust state.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        match cmd.spawn() {
+            Ok(_) => std::process::exit(0),
+            Err(e) => {
+                eprintln!("claude-usage-widget: cannot start the desktop face: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    let e = cmd.exec();
+    eprintln!("claude-usage-widget: cannot start the desktop face: {e}");
+    std::process::exit(1);
 }
 
 #[cfg(not(target_os = "linux"))]
