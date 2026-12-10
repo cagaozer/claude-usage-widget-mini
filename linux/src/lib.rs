@@ -8,6 +8,8 @@ pub mod face;
 #[cfg(target_os = "linux")]
 pub mod paths;
 #[cfg(target_os = "linux")]
+pub mod secret;
+#[cfg(target_os = "linux")]
 pub mod store;
 #[cfg(target_os = "linux")]
 pub mod tui;

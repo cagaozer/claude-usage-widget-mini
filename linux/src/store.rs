@@ -64,6 +64,14 @@ pub struct LinuxStore<B: SecretBackend> {
     dir: Option<PathBuf>,
 }
 
+impl LinuxStore<crate::secret::DbusSecret> {
+    /// The real store: the desktop keyring, with the config directory as the file fallback
+    /// (`None` when there is no usable config directory).
+    pub fn new_default() -> Self {
+        Self::new(crate::secret::DbusSecret, crate::paths::config_dir())
+    }
+}
+
 impl<B: SecretBackend> LinuxStore<B> {
     pub fn new(backend: B, dir: Option<PathBuf>) -> Self {
         Self { backend, dir }
