@@ -25,7 +25,8 @@ gtk = "0.19"
 signal-hook = "0.3"
 pangocairo = "0.22"
 # The sign-in window: claude.ai's real login page in WebKitGTK (4.1 API, libsoup 3).
-webkit2gtk = { version = "3", features = ["v2_40"] }
+# v2_20 is the lowest feature the code needs (cookie listing, web-process-terminated).
+webkit2gtk = { version = "3", features = ["v2_20"] }
 soup3 = "0.9"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

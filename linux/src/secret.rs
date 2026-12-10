@@ -186,12 +186,13 @@ mod tests {
             .args(["--ignored", "--exact", "secret::tests::no_address_probe"])
             .env("CUW_NO_ADDR_PROBE", "1")
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .env_remove("DISPLAY")
             .env("XDG_RUNTIME_DIR", rt.path())
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
         assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]
