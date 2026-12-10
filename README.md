@@ -43,7 +43,8 @@ Weekly   ███░░░░░░░  31%  4d 5h
 - Status messages when there are no numbers to show: *Loading…*, *Signing in…*,
   *Signed out — click to sign in*, *No usage limits on this plan*, *Usage format
   changed — check for an update*. If the network drops, the last numbers stay visible,
-  greyed out, with *Offline — retrying*.
+  greyed out, with *Offline — retrying*. While you are signed out the widget gets an
+  orange border so you notice it.
 
 ## Features
 
@@ -53,6 +54,12 @@ Weekly   ███░░░░░░░  31%  4d 5h
 - **Refreshes automatically** every 60 s by default (30 s, 60 s, 2 min or 5 min); the
   countdowns tick between refreshes.
 - **Adjustable opacity**: 100, 85, 70 or 50 %.
+- **Light and dark themes**: **Match system** (the default), **Dark** or **Light**, from
+  the Theme submenu. With Match system the widget follows your system's setting, and on
+  Windows, macOS and the Linux desktop it switches live when that setting changes.
+- **About and update check**: the **About…** menu item shows the version and the project
+  page. Its **Check for updates** button asks GitHub for the latest release, only when you
+  click it, and links to the release page. It never downloads or installs anything.
 - **Multiple organizations**: if your account belongs to more than one, pick which one to
   show.
 - **Sign in with any method claude.ai offers**: Google, email code, Apple, SSO. You
@@ -91,6 +98,9 @@ for what changed in each version.
 4. A **Sign in to Claude** window opens on first run. Sign in as you normally do. When
    it's done the window closes by itself and the widget shows your numbers.
 
+Match system follows Windows' **app** mode (Settings → Personalization → Colors → "Choose
+your default app mode").
+
 The sign-in window uses the Microsoft Edge **WebView2 Runtime**, which ships with
 Windows 11 and current Windows 10. If it's missing, the widget tells you where to get it.
 
@@ -112,7 +122,7 @@ To start it automatically, put a shortcut to the exe in your Startup folder (pre
    asks you to sign in again.)
 
 The widget has no Dock icon and no menu bar; it's just the small floating panel, shown
-on every desktop (Space). To start it automatically, add it in **System Settings →
+on every desktop (Space). Match system follows the system appearance (light or dark). To start it automatically, add it in **System Settings →
 General → Login Items**.
 
 ### Linux (x86_64)
@@ -137,7 +147,9 @@ General → Login Items**.
    normal Ubuntu installs already have; in a minimal container,
    `sudo apt install libdbus-1-3`.
 4. Start **Claude Usage Widget** from the application menu, or run
-   `claude-usage-widget --gui` in a terminal. To start it at login, copy the `.desktop`
+   `claude-usage-widget --gui` in a terminal. On a first launch, when the keyring is
+   reachable and holds no sign-in yet, the desktop face opens the sign-in window by
+   itself, as Windows and macOS do. To start it at login, copy the `.desktop`
    file into `~/.config/autostart/`.
 
 There are two faces of the same widget, sharing one sign-in:
@@ -159,8 +171,10 @@ zellij run --floating -- claude-usage-widget
 ```
 
 In the console, <kbd>r</kbd> refreshes, <kbd>s</kbd> signs in, <kbd>m</kbd> opens the
-menu, the arrow keys (or <kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd> <kbd>l</kbd>) move the
-box, and <kbd>q</kbd> quits. Each console instance polls claude.ai on its own, so one per
+menu, <kbd>a</kbd> opens About, the arrow keys (or <kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd>
+<kbd>l</kbd>) move the box, and <kbd>q</kbd> quits. In About, <kbd>u</kbd> checks for
+updates and <kbd>Esc</kbd> closes it. A terminal can't open a browser, so the console shows
+the release link as text. Each console instance polls claude.ai on its own, so one per
 terminal is fine but not dozens.
 
 **Signing in.** The desktop face opens claude.ai's real login page in a window, like
@@ -169,6 +183,11 @@ anywhere, copy the value of the `sessionKey` cookie (browser developer tools →
 Storage/Application → Cookies → `https://claude.ai`), press <kbd>s</kbd> (or run
 `claude-usage-widget --sign-in`) and paste it. Nothing is echoed. This works over SSH.
 Treat the key like a password.
+
+**Theme.** The desktop face's Match system reads GNOME's light/dark style setting, or
+else whether the GTK theme is a dark one. The console has no way to ask, so it reads the
+`COLORFGBG` variable that some terminals set to describe their background, and stays dark
+when it isn't set. Pick **Dark** or **Light** in the menu to override either.
 
 **Where the sign-in is stored.** Both faces share one sign-in. It goes in the system
 keyring (Secret Service: GNOME Keyring, KWallet) when one is reachable, and the desktop
@@ -195,21 +214,26 @@ your Google address instead.
 ## Using it
 
 - **Drag** it anywhere.
-- **Right-click** for the menu: Refresh now · Refresh every ▸ · Opacity ▸ ·
-  Organization ▸ (only if you belong to more than one) · Sign out · Quit.
+- **Right-click** for the menu: Refresh now · Refresh every ▸ · Opacity ▸ · Theme ▸
+  (Match system, Dark, Light) · Organization ▸ (only if you belong to more than one) ·
+  About… · Sign out · Quit.
 - **✕** quits.
 - When signed out, click the widget to sign in.
 
 ## Privacy: what it stores and where
 
-The widget talks only to `claude.ai`. It has no telemetry, no analytics and no servers
-of its own.
+The widget talks to `claude.ai` for your usage. The one other place it can contact is
+`api.github.com`, and only when you click **Check for updates** in About: a single
+request for the project's latest release. That request carries the widget's honest
+`User-Agent` and nothing else about you: no cookies, no session and no account data. It
+only reads the version number and release link, and never downloads or installs anything.
+There is no telemetry, no analytics and no servers of its own.
 
 **Windows**
 
 | What | Where |
 |---|---|
-| Settings (opacity, interval, position, organization) | `%APPDATA%\ClaudeUsageWidget\settings.json` |
+| Settings (opacity, interval, position, organization, theme) | `%APPDATA%\ClaudeUsageWidget\settings.json` |
 | Your claude.ai session, encrypted with Windows DPAPI (only your Windows account can read it) | `%APPDATA%\ClaudeUsageWidget\session.bin` |
 | Temporary sign-in browser profile (deleted right after sign-in) | `%LOCALAPPDATA%\ClaudeUsageWidget\WebView2` |
 
@@ -241,7 +265,7 @@ To remove everything: quit the widget, delete the app, delete the
 To remove everything: `claude-usage-widget --sign-out`, then delete the two programs,
 the `.desktop` and icon files you copied, and the `~/.config/claude-usage-widget` folder.
 
-On every system, **Sign out** in the menu deletes the widget's saved session. It doesn't
+Every settings file also holds your theme choice. On every system, **Sign out** in the menu deletes the widget's saved session. It doesn't
 sign you out of claude.ai in your browser or elsewhere.
 
 ## How it works
@@ -254,7 +278,8 @@ sign you out of claude.ai in your browser or elsewhere.
    and the widget redraws.
 
 The code is a Rust workspace: a platform-neutral core shared by all the apps (parsing,
-fetching, state, menu and layout, all unit-tested), plus a thin native front end per
+fetching, state, menu, layout and colors, the About text and the update check, all
+unit-tested), plus a thin native front end per
 platform (Win32/GDI, AppKit, and GTK or a terminal on Linux). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the
 details.
 

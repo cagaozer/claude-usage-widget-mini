@@ -41,11 +41,13 @@ Each platform crate compiles to an empty `main` on other OSes, so
 | `source` | `UsageSource` trait and `HttpSource` (ureq + rustls). Maps HTTP status/body to `FetchError::{Auth, Blocked, Network, Format}`. Sends an honest `User-Agent: ClaudeUsageWidget/<version>`. |
 | `fetcher` | Background thread that polls a `UsageSource` on an interval (floor 30 s) and accepts commands (refresh now, change interval, switch org, stop). Picks the org to show. The controller stops it with `detach`, which never waits for a request in flight, so sign-out and quit are instant even on a stalled network. |
 | `controller` | The app's state machine (see below). |
-| `view` | Turns state into a `ViewModel`: rows of label / bar fill / percent / countdown, or a status message. |
+| `view` | Turns state into a `ViewModel`: rows of label / bar fill / percent / countdown, or a status message. `attention(state)` is true only when signed out; faces use it to draw the accent border. |
 | `format` | Countdown text ("1h 52m", "4d 6h", "resetting…") and color level (green < 75 %, amber 75–90 %, red ≥ 90 %). |
-| `layout` | Widget size, column positions and colors shared by both renderers. |
-| `menu` | The right-click menu as data (`MenuEntry`), and decoding a clicked id back into an `Action`. |
-| `settings` | `settings.json` (opacity, interval, position, chosen org), sanitized on load, written atomically. |
+| `layout` | Widget size and column positions shared by all renderers, and the colors: a `Palette` (`bg`, `text`, `dim`, `track`, `green`, `amber`, `red`, `accent`) with `DARK` and `LIGHT` instances. `palette(theme, system_dark)` picks one, and `Palette::level` gives the bar color (grey when stale). |
+| `menu` | The right-click menu as data (`MenuEntry`), and decoding a clicked id back into an `Action`. Includes the Theme submenu (Match system, Dark, Light) and About…. |
+| `settings` | `settings.json` (opacity, interval, position, chosen org, `Theme`), sanitized on load (an unknown theme becomes Match system), written atomically. |
+| `about` | The name, version, repository and releases URLs, and the About text every face shows. |
+| `update` | The "Check for updates" action. `check()` makes one blocking request to GitHub's latest-release API and returns an `UpdateStatus` (`UpToDate`, `Available`, `Failed`); it runs only on a click, on a worker thread. The HTTP call sits behind the `Http` trait so tests never use the network. Versions are compared numerically, and a release URL that is not a plain page under the repository falls back to the releases page. |
 | `session` | `Session` (redacted `Debug`), the `SessionStore` trait, and `session_from_cookies`, which accepts only cookies for `claude.ai` or its subdomains. |
 | `geometry` | Keeps the widget on a visible screen (`Rect` in top-left, y-down coordinates). |
 | `instance` | Single-instance lock via an OS file lock (used on macOS). |
@@ -64,6 +66,11 @@ Each platform crate compiles to an empty `main` on other OSes, so
   performs the `Effect`s it returns: `Relayout` (resize to fit, repaint), `Opacity`, and
   `SignInCleanup`. The controller itself never calls an OS API, which is why all of its
   behavior is unit-tested in `core`.
+- **Colors.** Faces never hard-code colors. Each takes the `Palette` for the current
+  theme from `layout::palette`, passing in whether the system is dark (detected by the
+  face, see below), and draws everything from it, including the accent border of a
+  signed-out widget. Choosing a theme is an `Action::Theme` that the controller saves
+  and answers with `Relayout`; `Action::About` is left to the platform, like sign-in.
 - Fetch events cross threads through a `Sink` closure supplied by the platform (Windows:
   `PostMessage` to the widget window; macOS: `DispatchQueue::main().exec_async`).
 - **Generation tagging.** Every time the fetcher is replaced or stopped (sign-out, sign-in,
@@ -92,6 +99,12 @@ Each platform crate compiles to an empty `main` on other OSes, so
   are left to WebView2's default handling so Google's `window.opener` hand-back works.
   The cookie manager is polled once a second for `sessionKey`; the profile folder is
   deleted afterwards.
+- `theme.rs`: Match system reads `AppsUseLightTheme` under
+  `HKCU\...\Themes\Personalize` (0 means dark, anything else or missing means light);
+  `widget.rs` repaints on `WM_SETTINGCHANGE` "ImmersiveColorSet". About is a message box
+  that asks before checking; the check runs on a worker thread and posts its result back
+  as a registered window message, and an available update offers to open the release
+  page with `ShellExecuteW`.
 - `dpapi_store.rs`: the session encrypted with DPAPI (current user) in `session.bin`.
 
 ## macos
@@ -118,6 +131,10 @@ Each platform crate compiles to an empty `main` on other OSes, so
   were never delivered and the page stayed blank. Because the app has no Dock icon, a
   click on the widget (or "Sign in" in its menu) while signing in brings the sign-in
   window back to the front.
+- `theme.rs`: Match system takes the best match of Aqua and DarkAqua from the view's
+  effective appearance; `panel.rs` repaints in `viewDidChangeEffectiveAppearance`.
+  `aboutbox.rs` is an `NSAlert` with Check for Updates, Open GitHub and Close; the
+  update check runs on a worker thread and its result alert offers Open Download Page.
 - `keychain.rs`: the session as a generic password (service `ClaudeUsageWidget`, account
   `claude.ai`) in the login Keychain.
 - `scripts/bundle.sh` assembles and ad-hoc signs the `.app`; `smoke.sh` and `leakcheck.sh`
@@ -137,7 +154,10 @@ console never links GTK.
 - `store.rs`: the `SessionStore`. The Secret Service keyring when one is reachable,
   otherwise a private file (`session.json`, mode 0600, directory 0700, atomic write).
   Each copy carries a `saved_at` time and the newer one wins on load, so a key pasted
-  over SSH is not shadowed by an older desktop key. `clear` clears both.
+  over SSH is not shadowed by an older desktop key. `clear` clears both. `load_state`
+  reports `Session`, `Empty` (a reachable keyring with nothing in it: a first launch),
+  `Locked` (a keyring that is locked or failing, so a session may be in there) or
+  `Unavailable` (no keyring and no file).
 - `secret.rs`: the Secret Service over D-Bus (GNOME Keyring, KWallet, KeePassXC), item
   label `Claude Usage Widget`, attributes `service=ClaudeUsageWidget`,
   `account=claude.ai`. With no session bus at all it reports "unavailable" at once
@@ -146,7 +166,11 @@ console never links GTK.
   0700. Desktop settings are `settings.json` there; console settings are `tui/settings.json`.
 - `tui/`: the console face on ratatui and crossterm. It draws the shared `ViewModel` as a
   box, handles keys (refresh, sign in, menu, move, quit), and restores the terminal on
-  every exit path: quit, Ctrl+C, SIGTERM, SIGHUP and panics. `signin.rs` is the paste
+  every exit path: quit, Ctrl+C, SIGTERM, SIGHUP and panics. `theme.rs` reads
+  `COLORFGBG` for Match system (dark when unset); the colour mapper has a light palette
+  and the border turns accent when signed out. `about.rs` is the About overlay (`a`
+  opens it, `u` checks on a worker thread, `Esc` closes it and drops a check still
+  running); it shows the release link as text. `signin.rs` is the paste
   sign-in: the user pastes the `sessionKey` cookie, it is shown as bullets only and is
   checked by listing the organizations once before it is accepted.
 
@@ -158,6 +182,13 @@ console never links GTK.
   window drag, which run nested loops.
 - `draw.rs`: paints the `ViewModel` with Cairo and Pango using the shared layout numbers.
 - `menu.rs`: builds a GTK menu from the shared menu model.
+- `theme.rs`: Match system reads GNOME's `color-scheme` (only if the schema exists),
+  else a GTK theme whose name ends in `-dark` or the dark preference, else dark, and
+  watches for changes. `aboutbox.rs` is a GTK window (name, version, repository link,
+  Check for updates, Open download page, Close); the check runs on a worker thread and the
+  link opens with `gtk::show_uri_on_window`.
+- First launch: `app.rs` maps the store's `LoadState` to a start mode; only `Empty` opens
+  sign-in by itself.
 - `signin.rs`: claude.ai's login page in a WebKitGTK web view (4.1 API, libsoup 3) with an
   ephemeral context, so cookies and cache live in memory only. Pop-ups (Google, Apple,
   SSO) open in one related window so `window.opener` works. Once a second the cookie jar
@@ -178,12 +209,17 @@ console never links GTK.
   face keeps the key in `session.json`, mode 0600 in a 0700 directory, written atomically.
   The desktop face never writes the key to a file, and sign-out clears both places.
 - Read-only: the widget only reads usage; it never changes anything in the account.
+- Network: `claude.ai` for usage, plus `api.github.com` only when the user clicks
+  "Check for updates". That one request sends the honest user agent and no cookies or
+  account data, never runs in the background, and never downloads or installs anything.
+  Only a release page under the project's own repository is ever offered as a link.
 - Refresh interval floor of 30 s.
 
 ## Testing
 
 - `cargo test --workspace` runs the core tests (parsing, formatting, view, settings,
-  fetcher, controller, menu, layout, geometry, cookies, instance lock) plus platform tests
+  fetcher, controller, menu, layout and palettes, About text, update check with a fake
+  HTTP backend, geometry, cookies, instance lock) plus platform tests
   (DPAPI round-trip and text-fits-columns with GDI on Windows; Keychain round-trip and
   text-fits-columns with AppKit on macOS; on Linux the store, console rendering and
   terminal restore, and a GTK test that runs the desktop face under Xvfb, so run it as

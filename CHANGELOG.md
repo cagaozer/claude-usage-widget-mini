@@ -8,6 +8,23 @@ All notable changes to Claude Usage Widget are listed here. The format follows
 
 ### Added
 
+- **Light and dark themes, on every platform.** A new **Theme** submenu in the menu:
+  **Match system** (the default), **Dark** and **Light**. The choice is saved with the
+  other settings; older settings files load as Match system. Match system follows
+  Windows' app light/dark setting, the macOS appearance, GNOME's style setting (or a dark
+  GTK theme) on the Linux desktop, and `COLORFGBG` in the Linux console, which stays dark
+  when it isn't set. Windows, macOS and the Linux desktop switch live when the system
+  setting changes.
+- **About and Check for updates, on every platform.** A new **About…** menu item shows
+  the version and the project page. **Check for updates** runs only when you click it,
+  contacts `api.github.com` once (with the widget's honest `User-Agent`, no cookies and
+  no account data), and links to the release page when a newer version exists. It never
+  downloads or installs anything. In the Linux console, `a` opens About, `u` checks while
+  it is open and `Esc` closes it; the release link is shown as text.
+- **A signed-out widget stands out.** It now has an orange border on every platform.
+- **Linux desktop: sign-in opens by itself on first launch** when the keyring is
+  reachable and empty, as on Windows and macOS. A locked or missing keyring does not
+  trigger it, since a session may be stored there.
 - **Linux (x86_64).** The widget now runs on Linux in two faces that share one sign-in.
   - **Desktop:** a small floating, always-on-top GTK window with the same rows, colors
     and menu as the other platforms. It signs in on claude.ai's real login page in a
