@@ -1,4 +1,4 @@
-# Builds and tests the Windows and macOS widgets.
+# Builds and tests the Windows, macOS and Linux widgets.
 #
 # macOS runner minutes are expensive on private repos, so the macOS job runs only when
 # shared or Mac code changes, on version tags, or when started by hand.
@@ -121,9 +121,44 @@ jobs:
           path: ClaudeUsageWidget-mac.zip
           if-no-files-found: error
 
-  # On a version tag, publish both apps as a GitHub Release.
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install system packages
+        # x11-utils provides xwininfo, which the desktop face's GTK test needs under CI.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libdbus-1-dev xvfb x11-utils
+      - name: Test
+        run: xvfb-run -a cargo test --workspace
+      - name: Build release binaries
+        run: cargo build --release -p claude_usage_widget_linux -p claude_usage_widget_linux_gui
+      - name: Console binary must not link GTK
+        run: "! ldd target/release/claude-usage-widget | grep -q libgtk"
+      - name: Smoke check (debug builds, demo data)
+        run: |
+          cargo build -p claude_usage_widget_linux -p claude_usage_widget_linux_gui
+          xvfb-run -a target/debug/claude-usage-widget-gui --demo --quit-after 3
+          # The console runs until told to stop; SIGHUP after 3 s must end it cleanly
+          # (timeout then reports 124, anything else is a crash or a hang).
+          rc=0
+          script -qfec "timeout -s HUP 3 target/debug/claude-usage-widget --tui --demo" /dev/null || rc=$?
+          [ "$rc" -eq 124 ] || { echo "console smoke exited with $rc"; exit 1; }
+      - name: Package
+        run: scripts/linux-package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClaudeUsageWidget-linux
+          path: ClaudeUsageWidget-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  # On a version tag, publish all three apps as a GitHub Release.
   release:
-    needs: [windows, macos]
+    needs: [windows, macos, linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -137,4 +172,5 @@ jobs:
           files: |
             artifacts/ClaudeUsageWidget.exe/ClaudeUsageWidget.exe
             artifacts/ClaudeUsageWidget-mac/ClaudeUsageWidget-mac.zip
+            artifacts/ClaudeUsageWidget-linux/ClaudeUsageWidget-linux-x86_64.tar.gz
           fail_on_unmatched_files: true

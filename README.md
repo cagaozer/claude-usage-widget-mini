@@ -2,7 +2,8 @@
 
 **See your Claude plan limits at a glance, without typing `/usage`.**
 
-A tiny always-on-top desktop widget for **Windows** and **macOS** that shows how much of
+A tiny always-on-top desktop widget for **Windows**, **macOS** and **Linux** (also as a
+box in your terminal) that shows how much of
 your Claude **5-hour session** limit and **weekly** limit you've used, and how long until
 each one resets. It sits in a corner of your screen, refreshes itself every minute, and
 stays out of your way.
@@ -114,6 +115,67 @@ The widget has no Dock icon and no menu bar; it's just the small floating panel,
 on every desktop (Space). To start it automatically, add it in **System Settings →
 General → Login Items**.
 
+### Linux (x86_64)
+
+1. Download `ClaudeUsageWidget-linux-x86_64.tar.gz` and unpack it
+   (`tar xzf ClaudeUsageWidget-linux-x86_64.tar.gz`).
+2. Install it for your user (no root needed):
+
+   ```sh
+   mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/48x48/apps
+   cp claude-usage-widget claude-usage-widget-gui ~/.local/bin/
+   cp claude-usage-widget.desktop ~/.local/share/applications/
+   cp claude-usage-widget.png ~/.local/share/icons/hicolor/48x48/apps/
+   ```
+
+   `~/.local/bin` must be on your `PATH`. On Ubuntu, `~/.profile` adds it at login only
+   if the folder already exists, so if you just created it, log out and back in before
+   using the menu entry or autostart.
+3. For the desktop face, install the libraries once:
+   `sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0` (Ubuntu 22.04 and newer, or the
+   equivalent on your distribution). The console face needs nothing extra.
+4. Start **Claude Usage Widget** from the application menu, or run
+   `claude-usage-widget --gui` in a terminal. To start it at login, copy the `.desktop`
+   file into `~/.config/autostart/`.
+
+There are two faces of the same widget, sharing one sign-in:
+
+| Face | What it is | How to start it |
+|---|---|---|
+| Desktop | A small floating GTK window, always on top, draggable | Application menu, autostart, or `claude-usage-widget --gui` |
+| Console | The same rows drawn as a box in your terminal | `claude-usage-widget` in a terminal (or `--tui`) |
+
+Typing `claude-usage-widget` in a terminal always gives the console face, even on a
+desktop. Other options: `--sign-in` (console: paste your session right away),
+`--sign-out`, `--help`, `--version`.
+
+**In tmux or zellij**, give the console a small pane:
+
+```sh
+tmux split-window -v -l 5 claude-usage-widget
+zellij run --floating -- claude-usage-widget
+```
+
+In the console, <kbd>r</kbd> refreshes, <kbd>s</kbd> signs in, <kbd>m</kbd> opens the
+menu, the arrow keys (or <kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd> <kbd>l</kbd>) move the
+box, and <kbd>q</kbd> quits. Each console instance polls claude.ai on its own, so one per
+terminal is fine but not dozens.
+
+**Signing in.** The desktop face opens claude.ai's real login page in a window, like
+the other platforms. The console face has no browser: sign in to claude.ai in a browser
+anywhere, copy the value of the `sessionKey` cookie (browser developer tools →
+Storage/Application → Cookies → `https://claude.ai`), press <kbd>s</kbd> (or run
+`claude-usage-widget --sign-in`) and paste it. Nothing is echoed. This works over SSH.
+Treat the key like a password.
+
+**Where the sign-in is stored.** Both faces share one sign-in. It goes in the system
+keyring (Secret Service: GNOME Keyring, KWallet) when one is reachable, and the desktop
+face never writes it to a file. Only when there is no keyring at all (typically SSH on a
+server) does the console face save it to `~/.config/claude-usage-widget/session.json`,
+readable only by you (mode 0600). Anyone who can read that file, such as root or a backup
+of your home folder, can use your claude.ai session. `claude-usage-widget --sign-out`
+removes the stored session from both places.
+
 ### Signing in
 
 | Method | Windows | macOS |
@@ -164,21 +226,34 @@ To remove everything: quit the widget, delete the app, delete the
 `~/Library/Application Support/ClaudeUsageWidget` folder, and delete the
 **ClaudeUsageWidget** item in the Keychain Access app.
 
-On both systems, **Sign out** in the menu deletes the widget's saved session. It doesn't
+**Linux**
+
+| What | Where |
+|---|---|
+| Desktop settings | `~/.config/claude-usage-widget/settings.json` (or under `$XDG_CONFIG_HOME`) |
+| Console settings | `~/.config/claude-usage-widget/tui/settings.json` |
+| Your claude.ai session | The Secret Service keyring, item **Claude Usage Widget** (account `claude.ai`) |
+| Your session, only if no keyring is reachable (console face) | `~/.config/claude-usage-widget/session.json`, mode 0600 |
+| Sign-in browser data (desktop face) | Nowhere: the sign-in window keeps it in memory only |
+
+To remove everything: `claude-usage-widget --sign-out`, then delete the two programs,
+the `.desktop` and icon files you copied, and the `~/.config/claude-usage-widget` folder.
+
+On every system, **Sign out** in the menu deletes the widget's saved session. It doesn't
 sign you out of claude.ai in your browser or elsewhere.
 
 ## How it works
 
 1. You sign in on claude.ai's own login page, shown in an embedded browser window
-   (WebView2 on Windows, WebKit on macOS).
+   (WebView2 on Windows, WebKit on macOS, WebKitGTK on Linux).
 2. The widget picks up the resulting claude.ai session cookie and stores it securely
-   (DPAPI on Windows, Keychain on macOS).
+   (DPAPI on Windows, Keychain on macOS, the Secret Service keyring on Linux).
 3. A background thread asks claude.ai for your organizations and their usage on a timer
    and the widget redraws.
 
-The code is a Rust workspace: a platform-neutral core shared by both apps (parsing,
+The code is a Rust workspace: a platform-neutral core shared by all the apps (parsing,
 fetching, state, menu and layout, all unit-tested), plus a thin native front end per
-platform (Win32/GDI and AppKit). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the
+platform (Win32/GDI, AppKit, and GTK or a terminal on Linux). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the
 details.
 
 ## Build from source
@@ -202,18 +277,30 @@ sh macos/scripts/bundle.sh target/release/claude-usage-widget-mac dist 0.1.1
 # -> dist/ClaudeUsageWidget.app
 ```
 
+**Linux** (also needs `libgtk-3-dev libwebkit2gtk-4.1-dev libdbus-1-dev`, and `xvfb` and
+`x11-utils` to run the tests):
+
+```sh
+xvfb-run -a cargo test --workspace
+cargo build --release -p claude_usage_widget_linux -p claude_usage_widget_linux_gui
+scripts/linux-package.sh
+# -> ClaudeUsageWidget-linux-x86_64.tar.gz
+```
+
 Debug builds accept `--demo` to show fake data without signing in:
 `cargo run -p claude_usage_widget_win -- --demo` (Windows) or
-`cargo run -p claude_usage_widget_mac -- --demo` (macOS).
+`cargo run -p claude_usage_widget_mac -- --demo` (macOS), or
+`cargo run -p claude_usage_widget_linux -- --tui --demo` and
+`cargo run -p claude_usage_widget_linux_gui -- --demo` (Linux).
 
 `scripts\leakcheck.ps1` (Windows) and `macos/scripts/leakcheck.sh` (macOS) sample the
-running widget's memory to check for leaks. GitHub Actions builds and tests both apps on
+running widget's memory to check for leaks. GitHub Actions builds and tests all three apps on
 every change; pushing a `v*` tag publishes a release.
 
 ## Contributing
 
-Issues and pull requests are welcome, especially reports of signing in on macOS and with
-Apple or SSO accounts. Please keep the widget's rules: no use of Claude Code's
+Issues and pull requests are welcome, especially reports of signing in on macOS and
+Linux and with Apple or SSO accounts. Please keep the widget's rules: no use of Claude Code's
 credentials, no bot-protection workarounds, an honest user agent, read-only access, and
 never logging the session key.
 

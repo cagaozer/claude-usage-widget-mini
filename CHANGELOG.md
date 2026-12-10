@@ -6,6 +6,21 @@ All notable changes to Claude Usage Widget are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Linux (x86_64).** The widget now runs on Linux in two faces that share one sign-in.
+  - **Desktop:** a small floating, always-on-top GTK window with the same rows, colors
+    and menu as the other platforms. It signs in on claude.ai's real login page in a
+    WebKitGTK window and keeps the session in the system keyring (Secret Service),
+    never in a file.
+  - **Console:** the same rows as a box in your terminal, for tmux, zellij or SSH. You
+    sign in by pasting your `sessionKey` cookie (nothing is echoed). If no keyring is
+    reachable, the key is saved to `~/.config/claude-usage-widget/session.json`, readable
+    only by you.
+  - Typing `claude-usage-widget` in a terminal gives the console; the application menu
+    and autostart give the desktop. Download `ClaudeUsageWidget-linux-x86_64.tar.gz`
+    from the Releases page; the README has the install steps.
+
 ### Fixed
 
 - **Windows: more ways the widget could vanish.**

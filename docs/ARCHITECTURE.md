@@ -12,22 +12,25 @@ weekly limits as percentages with reset times. The widget gets that cookie once,
 letting the user sign in on the real claude.ai login page inside an embedded browser
 window, stores it securely, and then asks the endpoint for fresh numbers on a timer.
 Everything except the window, the drawing, the embedded browser and the secure storage
-is plain Rust shared by both platforms.
+is plain Rust shared by all platforms.
 
 ## Repository layout
 
 ```
-Cargo.toml          Cargo workspace (members: core, windows, macos) + release profile
+Cargo.toml          Cargo workspace (members: core, windows, macos, linux, linux-gui) + release profile
 core/               crate usage_core: platform-neutral logic, no OS APIs
 windows/            crate claude_usage_widget_win → ClaudeUsageWidget.exe
 macos/              crate claude_usage_widget_mac → ClaudeUsageWidget.app
+linux/              crate claude_usage_widget_linux → claude-usage-widget (console face + launcher)
+linux-gui/          crate claude_usage_widget_linux_gui → claude-usage-widget-gui (desktop face)
+packaging/linux/    .desktop entry, icon and INSTALL.txt for the Linux download
 tests/fixtures/     sample API responses used by core tests
-scripts/            Windows leak-check script
-.github/workflows/  CI: build + test both apps, publish releases on v* tags
+scripts/            Windows leak-check script, linux-package.sh (builds the Linux tarball)
+.github/workflows/  CI: build + test all three apps, publish releases on v* tags
 docs/               screenshot, this file, design specs and plans
 ```
 
-Each platform crate compiles to an empty `main` on the other OS, so
+Each platform crate compiles to an empty `main` on other OSes, so
 `cargo build --workspace` and `cargo test --workspace` work anywhere.
 
 ## core (usage_core)
@@ -120,14 +123,60 @@ Each platform crate compiles to an empty `main` on the other OS, so
 - `scripts/bundle.sh` assembles and ad-hoc signs the `.app`; `smoke.sh` and `leakcheck.sh`
   are the automated checks CI runs.
 
+## linux
+
+The Linux widget has two faces that share one sign-in, split into two crates so the
+console never links GTK.
+
+`linux/` (`claude-usage-widget`, plus a library the desktop crate uses):
+
+- `face.rs`: command-line parsing and which face to show. A terminal gets the console
+  face (even on a desktop, so tmux and zellij panes show the box); a launch from the app
+  menu or autostart, or `--gui`, runs `claude-usage-widget-gui`, found beside the
+  launcher or on `PATH`. With no display and no terminal there is nothing to show.
+- `store.rs`: the `SessionStore`. The Secret Service keyring when one is reachable,
+  otherwise a private file (`session.json`, mode 0600, directory 0700, atomic write).
+  Each copy carries a `saved_at` time and the newer one wins on load, so a key pasted
+  over SSH is not shadowed by an older desktop key. `clear` clears both.
+- `secret.rs`: the Secret Service over D-Bus (GNOME Keyring, KWallet, KeePassXC), item
+  label `Claude Usage Widget`, attributes `service=ClaudeUsageWidget`,
+  `account=claude.ai`. With no session bus at all it reports "unavailable" at once
+  instead of autolaunching one, so a headless server falls back to the file.
+- `paths.rs`: `$XDG_CONFIG_HOME/claude-usage-widget` (fallback `~/.config/...`), mode
+  0700. Desktop settings are `settings.json` there; console settings are `tui/settings.json`.
+- `tui/`: the console face on ratatui and crossterm. It draws the shared `ViewModel` as a
+  box, handles keys (refresh, sign in, menu, move, quit), and restores the terminal on
+  every exit path: quit, Ctrl+C, SIGTERM, SIGHUP and panics. `signin.rs` is the paste
+  sign-in: the user pastes the `sessionKey` cookie, it is shown as bullets only and is
+  checked by listing the organizations once before it is accepted.
+
+`linux-gui/` (`claude-usage-widget-gui`):
+
+- `window.rs`: a small undecorated, always-on-top toplevel with transparent corners and
+  one drawing area. `app.rs` owns the controller, window and timers in a main-thread
+  `thread_local`; handlers borrow it briefly and never across the context menu or a
+  window drag, which run nested loops.
+- `draw.rs`: paints the `ViewModel` with Cairo and Pango using the shared layout numbers.
+- `menu.rs`: builds a GTK menu from the shared menu model.
+- `signin.rs`: claude.ai's login page in a WebKitGTK web view (4.1 API, libsoup 3) with an
+  ephemeral context, so cookies and cache live in memory only. Pop-ups (Google, Apple,
+  SSO) open in one related window so `window.opener` works. Once a second the cookie jar
+  for `https://claude.ai` is read; when a `sessionKey` appears, the windows are torn down
+  and the session is handed back.
+- The desktop face takes the single-instance lock from core, so a second launch exits
+  silently. Console instances are not limited.
+
 ## Security and privacy rules
 
 - Never reads or reuses Claude Code's credentials.
 - Never bypasses bot protection: plain HTTPS with an honest user agent; a challenge page
   counts as "blocked, retry later". The sign-in browsers keep their default identity.
-- The session key is stored only in DPAPI-encrypted form (Windows) or the Keychain (macOS),
-  is redacted from `Debug` output, and is never logged. Debug-build sign-in logs show page
+- The session key is stored only in DPAPI-encrypted form (Windows), the Keychain (macOS) or
+  the Secret Service keyring (Linux), is redacted from `Debug` output, and is never logged. Debug-build sign-in logs show page
   addresses without query strings, never cookies.
+- Linux, one exception: where no keyring is reachable at all (SSH to a server) the console
+  face keeps the key in `session.json`, mode 0600 in a 0700 directory, written atomically.
+  The desktop face never writes the key to a file, and sign-out clears both places.
 - Read-only: the widget only reads usage; it never changes anything in the account.
 - Refresh interval floor of 30 s.
 
@@ -136,7 +185,9 @@ Each platform crate compiles to an empty `main` on the other OS, so
 - `cargo test --workspace` runs the core tests (parsing, formatting, view, settings,
   fetcher, controller, menu, layout, geometry, cookies, instance lock) plus platform tests
   (DPAPI round-trip and text-fits-columns with GDI on Windows; Keychain round-trip and
-  text-fits-columns with AppKit on macOS).
+  text-fits-columns with AppKit on macOS; on Linux the store, console rendering and
+  terminal restore, and a GTK test that runs the desktop face under Xvfb, so run it as
+  `xvfb-run -a cargo test --workspace` with `xwininfo` from `x11-utils` installed).
 - CI on macOS also launches the debug app with demo data, takes screenshots of the widget
   and of the sign-in window, checks that a second copy exits, that quitting finishes
   within 5 s (also with the sign-in window open), and, for releases, that memory doesn't
@@ -150,5 +201,9 @@ Each platform crate compiles to an empty `main` on the other OS, so
 - **macos** (when `core/`, `macos/`, Cargo files or the workflow change, on `v*` tags, or
   by hand): test, smoke check, build, bundle, sign, zip. On tags and manual runs also: a
   universal (Apple Silicon + Intel) binary and the leak check.
-- **release** (on `v*` tags): publishes `ClaudeUsageWidget.exe` and
-  `ClaudeUsageWidget-mac.zip` as a GitHub Release.
+- **linux** (every push, Ubuntu 22.04): test under Xvfb, release build, a check that the
+  console binary does not link GTK, smoke runs of both faces with demo data, then
+  `scripts/linux-package.sh` and upload of `ClaudeUsageWidget-linux-x86_64.tar.gz`.
+- **release** (on `v*` tags): publishes `ClaudeUsageWidget.exe`,
+  `ClaudeUsageWidget-mac.zip` and `ClaudeUsageWidget-linux-x86_64.tar.gz` as a GitHub
+  Release.
