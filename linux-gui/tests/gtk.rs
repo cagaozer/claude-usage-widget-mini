@@ -69,6 +69,8 @@ mod linux {
                 .env("DISPLAY", &self.xvfb.display)
                 .env("HOME", self.home.path())
                 .env("XDG_CONFIG_HOME", self.home.path().join("config"))
+                .env("XDG_DATA_HOME", self.home.path().join("data"))
+                .env("XDG_CACHE_HOME", self.home.path().join("cache"))
                 .env("XDG_RUNTIME_DIR", self.home.path().join("run"))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -202,6 +204,24 @@ mod linux {
         assert!(env.config_dir().join("settings.json").is_file());
         no_session_file(&env.config_dir());
         println!("ok: SIGTERM quits fast with a stalled request");
+
+        // The sign-in window opens on a local page (never claude.ai), stores nothing, and
+        // quits cleanly. Needs a titled window on the X server, so only with xwininfo.
+        let mut child = env.launch(&["--signin-smoke", "--signin-url", "about:blank", "--quit-after", "3"]);
+        if have_xwininfo {
+            let start = Instant::now();
+            let mut seen = false;
+            while start.elapsed() < Duration::from_secs(2) && !seen {
+                let out = Command::new("xwininfo").args(["-display", &env.xvfb.display, "-root", "-tree"]).output().unwrap();
+                seen = String::from_utf8_lossy(&out.stdout).contains("\"Sign in to Claude\"");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert!(seen, "no sign-in window on the X server");
+        }
+        let status = wait_within(&mut child, Duration::from_secs(8)).expect("sign-in smoke did not exit");
+        assert!(status.success(), "sign-in smoke exited with {status}");
+        no_session_file(&env.config_dir());
+        println!("ok: sign-in smoke opens a window and quits");
     }
 }
 

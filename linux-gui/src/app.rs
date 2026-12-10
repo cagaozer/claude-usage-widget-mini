@@ -27,13 +27,17 @@ use usage_core::session::{Session, SessionStore};
 use usage_core::settings::Settings;
 use usage_core::view::AppState;
 
-use crate::{draw, menu, window};
+use crate::{draw, menu, signin, window};
 
 pub enum StartMode {
     NeedSignIn,
     Session(Session),
     #[cfg(debug_assertions)]
     Demo,
+    /// Debug builds only: open the sign-in window at once; whatever it returns is dropped
+    /// and nothing is stored.
+    #[cfg(debug_assertions)]
+    SigninSmoke,
     /// Debug builds only: every request hangs for 10 s (tests that quitting never waits for one).
     #[cfg(debug_assertions)]
     Stalled,
@@ -63,6 +67,9 @@ pub struct App {
     pub menu: Option<gtk::Menu>,
     /// Where the window is, where the user put it, and what is on disk.
     track: PosTracker,
+    /// Debug builds only: running `--signin-smoke` (nothing is ever stored).
+    #[cfg(debug_assertions)]
+    smoke: bool,
 }
 
 /// Decides when the window's position is written to disk. Only positions the user dragged
@@ -216,6 +223,15 @@ impl App {
         }
     }
 
+    /// Store a fresh session. Debug smoke mode stores nothing and keeps nothing.
+    fn can_keep_session(&mut self, s: &Session) -> bool {
+        #[cfg(debug_assertions)]
+        if self.smoke {
+            return false;
+        }
+        claude_usage_widget_linux::store::LinuxStore::new_keyring_only().save(s).is_ok()
+    }
+
     /// Resize to fit the content (the top-left corner stays put) and repaint.
     fn relayout(&self) {
         let h = self.height();
@@ -243,9 +259,11 @@ impl App {
 /// Create the widget and run the GTK main loop. Returns when the widget quits.
 pub fn run(start: StartMode, opts: RunOpts) -> ExitCode {
     let settings = Settings::load(&opts.dir);
+    #[cfg(debug_assertions)]
+    let smoke = matches!(start, StartMode::SigninSmoke);
     let store: Box<dyn SessionStore> = match start {
         #[cfg(debug_assertions)]
-        StartMode::Demo | StartMode::Stalled => Box::new(DemoStore),
+        StartMode::Demo | StartMode::Stalled | StartMode::SigninSmoke => Box::new(DemoStore),
         // The desktop face never writes the key to a file: keyring only.
         _ => Box::new(claude_usage_widget_linux::store::LinuxStore::new_keyring_only()),
     };
@@ -275,6 +293,8 @@ pub fn run(start: StartMode, opts: RunOpts) -> ExitCode {
             menu_snapshot: MenuSnapshot::default(),
             menu: None,
             track: PosTracker::new((x, y)),
+            #[cfg(debug_assertions)]
+            smoke,
         })
     });
 
@@ -289,6 +309,8 @@ pub fn run(start: StartMode, opts: RunOpts) -> ExitCode {
                 fx
             }
             #[cfg(debug_assertions)]
+            StartMode::SigninSmoke => a.ctl.set_state(AppState::SignedOut),
+            #[cfg(debug_assertions)]
             StartMode::Stalled => {
                 let mut fx = a.ctl.set_state(AppState::Loading);
                 fx.extend(a.ctl.start(Box::new(StallSource), None));
@@ -299,6 +321,10 @@ pub fn run(start: StartMode, opts: RunOpts) -> ExitCode {
     });
     // Outside the borrow: showing may emit signals that read the state.
     widgets.window.show_all();
+    #[cfg(debug_assertions)]
+    if smoke {
+        begin_sign_in();
+    }
 
     // Redraw once a minute so countdowns stay current between fetches.
     glib::timeout_add_seconds_local(60, || {
@@ -397,8 +423,32 @@ pub fn on_release(button: u32, x: f64, y: f64) {
     }
 }
 
-/// Open the sign-in window. (Added with the sign-in task; until then a click does nothing.)
-pub fn begin_sign_in() {}
+/// Open the sign-in window, or bring it to the front if it is already open.
+pub fn begin_sign_in() {
+    if signin::is_open() {
+        signin::present();
+        return;
+    }
+    let fx = with_app(|a| a.ctl.set_state(AppState::SigningIn));
+    if let Some(fx) = fx {
+        with_app(|a| a.run_effects(fx));
+    }
+    signin::open(Box::new(sign_in_done));
+}
+
+/// The sign-in window is over: a session, or None if the user closed it.
+fn sign_in_done(result: Option<Session>) {
+    with_app(|a| {
+        let fx = match result {
+            // The desktop face never writes the key to a file, so it is stored through the
+            // keyring only. If that fails (locked, dismissed, no Secret Service) nothing is
+            // kept anywhere and the widget shows Signed out.
+            Some(s) if a.can_keep_session(&s) => a.ctl.start_with_session(s),
+            _ => a.ctl.set_state(AppState::SignedOut),
+        };
+        a.run_effects(fx);
+    });
+}
 
 /// The window moved or was resized (`configure-event`). Remember where, and write it to
 /// disk once it has been still for a moment.
@@ -468,6 +518,7 @@ pub fn quit() {
         Ok::<bool, ()>(match slot.as_mut() {
             Some(a) if !a.ctl.quitting => {
                 a.save_position();
+                signin::close_now();
                 a.window.hide();
                 a.ctl.prepare_quit() // stops the fetch thread (without waiting), saves settings
             }

@@ -44,6 +44,10 @@ pub struct Args {
     pub demo: bool,
     /// Debug builds only: a source whose requests hang for 10 s (quit-latency tests).
     pub stall_source: bool,
+    /// Debug builds only: open the desktop sign-in without touching the stored session.
+    pub signin_smoke: bool,
+    /// Debug builds only: load this page in the sign-in window instead of claude.ai.
+    pub signin_url: Option<String>,
     pub sign_in: bool,
     pub sign_out: bool,
     pub quit_after: Option<f64>,
@@ -52,7 +56,7 @@ pub struct Args {
     pub version: bool,
 }
 
-/// Parse arguments (without the program name). `--demo`, `--stall-source`, `--quit-after` and `--panic-after` are debug-only.
+/// Parse arguments (without the program name). `--demo`, `--stall-source`, `--signin-smoke`, `--signin-url`, `--quit-after` and `--panic-after` are debug-only.
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut out = Args::default();
     let mut it = args.iter();
@@ -66,6 +70,10 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--version" | "-V" => out.version = true,
             "--demo" if cfg!(debug_assertions) => out.demo = true,
             "--stall-source" if cfg!(debug_assertions) => out.stall_source = true,
+            "--signin-smoke" if cfg!(debug_assertions) => out.signin_smoke = true,
+            "--signin-url" if cfg!(debug_assertions) => {
+                out.signin_url = Some(it.next().ok_or("--signin-url needs a URL")?.clone());
+            }
             "--quit-after" if cfg!(debug_assertions) => {
                 let v = it.next().ok_or("--quit-after needs a number of seconds")?;
                 out.quit_after = Some(v.parse().map_err(|_| format!("bad --quit-after value: {v}"))?);
@@ -122,5 +130,14 @@ mod tests {
         assert!(parse_args(&s(&["--gui"])).unwrap().flags.gui);
         assert!(parse_args(&s(&["--sign-in"])).unwrap().sign_in);
         assert!(parse_args(&s(&["--bogus"])).unwrap_err().contains("--bogus"));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn signin_debug_flags() {
+        let a = parse_args(&s(&["--signin-smoke", "--signin-url", "about:blank"])).unwrap();
+        assert!(a.signin_smoke);
+        assert_eq!(a.signin_url.as_deref(), Some("about:blank"));
+        assert!(parse_args(&s(&["--signin-url"])).is_err());
     }
 }

@@ -11,6 +11,8 @@ mod draw;
 #[cfg(target_os = "linux")]
 mod menu;
 #[cfg(target_os = "linux")]
+mod signin;
+#[cfg(target_os = "linux")]
 mod window;
 
 #[cfg(target_os = "linux")]
@@ -63,10 +65,15 @@ fn main() -> std::process::ExitCode {
 
     // The stored session, from the keyring only (the desktop face never uses a file).
     // Demo mode (debug builds) never reads it.
-    let start = if cfg!(debug_assertions) && (args.demo || args.stall_source) {
+    let start = if cfg!(debug_assertions) && (args.demo || args.stall_source || args.signin_smoke) {
         #[cfg(debug_assertions)]
         {
-            if args.stall_source {
+            if let Some(url) = args.signin_url.clone() {
+                signin::set_url_override(url);
+            }
+            if args.signin_smoke {
+                StartMode::SigninSmoke
+            } else if args.stall_source {
                 StartMode::Stalled
             } else {
                 StartMode::Demo
