@@ -326,7 +326,7 @@ impl App {
             }
             KeyCode::Char('s') => self.begin_sign_in(),
             KeyCode::Char('m') => self.open_menu(),
-            KeyCode::Char('a') => self.about = Some(AboutBox::new()),
+            KeyCode::Char('a') => self.open_about(),
             KeyCode::Left | KeyCode::Char('h') => self.move_box((-1, 0)),
             KeyCode::Right | KeyCode::Char('l') => self.move_box((1, 0)),
             KeyCode::Up | KeyCode::Char('k') => self.move_box((0, -1)),
@@ -344,6 +344,11 @@ impl App {
             KeyCode::Enter => self.choose(),
             _ => {}
         }
+    }
+
+    fn open_about(&mut self) {
+        self.drag = None; // a half-done move must not carry on under the overlay
+        self.about = Some(AboutBox::new());
     }
 
     /// Esc closes (dropping a check still running); `u` checks for updates.
@@ -370,7 +375,7 @@ impl App {
         match menu.chosen() {
             Action::Quit => self.request_quit(),
             Action::SignIn => self.begin_sign_in(),
-            Action::About => self.about = Some(AboutBox::new()),
+            Action::About => self.open_about(),
             action => {
                 self.ctl.apply(action);
             }
@@ -808,6 +813,21 @@ mod tests {
         a.ctl.set_state(AppState::Loading);
         let b = render_app(&mut a, 100, 30);
         assert_ne!(b[(r.x, r.y + 1)].fg, a.glyphs.color(usage_core::layout::ACCENT));
+    }
+
+    #[test]
+    fn opening_about_cancels_a_drag_in_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(dir.path());
+        let r = a.box_rect;
+        a.on_terminal(mouse(MouseEventKind::Down(MouseButton::Left), r.x + 5, 0));
+        assert!(a.drag.is_some());
+        a.on_terminal(key(KeyCode::Char('a')));
+        assert!(a.drag.is_none() && a.about.is_some());
+        // The late drag and release do nothing: the box does not move or save.
+        a.on_terminal(mouse(MouseEventKind::Drag(MouseButton::Left), 25, 7));
+        a.on_terminal(mouse(MouseEventKind::Up(MouseButton::Left), 25, 7));
+        assert_eq!(a.ctl.settings.pos, None);
     }
 
     #[test]

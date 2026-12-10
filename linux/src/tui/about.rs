@@ -69,27 +69,53 @@ impl AboutBox {
         true
     }
 
-    /// The overlay's text lines for a content width, each with whether it is a hint
-    /// (drawn dim). No terminal glyph handling here; see `draw`.
-    fn lines(&self, width: usize) -> Vec<(String, bool)> {
-        let mut out: Vec<(String, bool)> = Vec::new();
-        let mut push = |s: &str, dim: bool| out.extend(wrap(s, width).into_iter().map(|l| (l, dim)));
-        for l in about_text().lines() {
-            push(l, false);
-        }
-        push("", false);
-        push("u  check for updates", true);
+    /// The overlay's text lines for a content width and a height limit, each with whether
+    /// it is a hint (drawn dim). When they do not fit, the disclaimer and licence go
+    /// first, then the blank separator, then the top lines; the check status, the release
+    /// URL and the close hint always stay.
+    fn lines(&self, width: usize, max: usize) -> Vec<(String, bool)> {
+        let wrapped = |s: &str, dim: bool| -> Vec<(String, bool)> {
+            wrap(s, width).into_iter().map(|l| (l, dim)).collect()
+        };
+        let text = about_text();
+        let mut src = text.lines();
+        let mut top: Vec<(String, bool)> = src.by_ref().take(2).flat_map(|l| wrapped(l, false)).collect();
+        let middle: Vec<(String, bool)> = src.flat_map(|l| wrapped(l, false)).collect();
+        let mut bottom = wrapped("", false);
+        bottom.extend(wrapped("u  check for updates", true));
         match &self.check {
             Check::Idle => {}
-            Check::Running(_) => push("Checking…", false),
+            Check::Running(_) => bottom.extend(wrapped("Checking…", false)),
             Check::Done(status) => {
-                push(&status.message(), false);
+                bottom.extend(wrapped(&status.message(), false));
                 if matches!(status, UpdateStatus::Available { .. }) {
-                    push(status.url(), false);
+                    bottom.extend(wrapped(status.url(), false));
                 }
             }
         }
-        push("Esc  close", true);
+        bottom.extend(wrapped("Esc  close", true));
+
+        let mut out = top.clone();
+        out.extend(middle.iter().cloned());
+        out.extend(bottom.iter().cloned());
+        if out.len() > max {
+            // Without the middle, then without the separator.
+            bottom.remove(0);
+            let mut squeezed = vec![(String::new(), false)];
+            squeezed.extend(bottom.iter().cloned());
+            out = top.clone();
+            out.extend(squeezed);
+            if out.len() > max {
+                out = top.clone();
+                out.extend(bottom.iter().cloned());
+            }
+            if out.len() > max {
+                let drop = (out.len() - max).min(top.len());
+                top.drain(top.len() - drop..);
+                out = top;
+                out.extend(bottom);
+            }
+        }
         out
     }
 
@@ -100,7 +126,7 @@ impl AboutBox {
         if w < 5 || term.height < 3 {
             return;
         }
-        let lines = self.lines(w as usize - 4);
+        let lines = self.lines(w as usize - 4, term.height as usize - 2);
         let h = (lines.len() as u16 + 2).min(term.height);
         let rect = Rect::new(term.x + (term.width - w) / 2, term.y + (term.height - h) / 2, w, h);
         f.render_widget(Clear, rect);
@@ -271,6 +297,30 @@ mod tests {
         a.start_check(|| panic!("worker bug"));
         wait(&mut a);
         assert!(screen(&a, 80, 24).contains("Couldn't check for updates"));
+    }
+
+    #[test]
+    fn a_short_terminal_drops_the_licence_not_the_result() {
+        let mut a = AboutBox::new();
+        let url = format!("{REPO_URL}/releases/tag/v9.9.9");
+        let u = url.clone();
+        a.start_check(move || UpdateStatus::Available { version: "9.9.9".into(), url: u });
+        wait(&mut a);
+        let tall = screen(&a, 120, 30);
+        assert!(tall.contains("GNU General Public License"));
+        for h in [8, 10] {
+            let s = screen(&a, 120, h);
+            for want in ["Version 9.9.9 is available.", url.as_str(), "Esc  close", "check for updates"] {
+                assert!(s.contains(want), "{h} rows: missing {want:?} in\n{s}");
+            }
+            assert!(!s.contains("GNU General Public License"), "{h} rows:\n{s}");
+        }
+        // Narrow and short: the hint and the result still show.
+        let s = screen(&a, 30, 12);
+        assert!(s.contains("Esc  close") && s.contains("available"), "{s}");
+        // Idle, short: name and hints.
+        let s = screen(&AboutBox::new(), 120, 8);
+        assert!(s.contains("Claude Usage Widget") && s.contains("Esc  close"), "{s}");
     }
 
     #[test]

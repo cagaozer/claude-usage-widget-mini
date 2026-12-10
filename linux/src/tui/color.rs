@@ -79,6 +79,20 @@ fn nearest_basic(r: u8, g: u8, b: u8) -> Color {
             _ => Color::White,
         };
     }
+    // Orange and brown (hue 20-75 degrees) are the amber bars: the nearest basic colour by
+    // distance would be red for the dark orange of the light palette, so they go to yellow.
+    let (rf, gf, bf) = (r as f32, g as f32, b as f32);
+    let span = (hi - lo) as f32;
+    let hue = if hi == r {
+        ((gf - bf) / span).rem_euclid(6.0) * 60.0
+    } else if hi == g {
+        ((bf - rf) / span + 2.0) * 60.0
+    } else {
+        ((rf - gf) / span + 4.0) * 60.0
+    };
+    if (20.0..75.0).contains(&hue) {
+        return Color::Yellow;
+    }
     const HUES: [(Color, Rgb); 6] = [
         (Color::Red, (205, 0, 0)),
         (Color::Green, (0, 205, 0)),
@@ -142,6 +156,21 @@ mod tests {
         // BG is a dark grey-ramp entry, TEXT a light one.
         assert!(matches!(m(BG), Color::Indexed(n) if (232..240).contains(&n)));
         assert!(matches!(m(TEXT), Color::Indexed(n) if n >= 252));
+    }
+
+    #[test]
+    fn amber_is_never_red_or_green_at_any_depth() {
+        use usage_core::layout::{DARK, LIGHT};
+        for pal in [&DARK, &LIGHT] {
+            for mode in [ColorMode::Basic, ColorMode::Indexed, ColorMode::True] {
+                let m = |c| mode.map(c);
+                assert_ne!(m(pal.amber), m(pal.red), "{mode:?}");
+                assert_ne!(m(pal.amber), m(pal.green), "{mode:?}");
+                assert_ne!(m(pal.red), m(pal.green), "{mode:?}");
+            }
+        }
+        assert_eq!(ColorMode::Basic.map(LIGHT.amber), Color::Yellow);
+        assert_eq!(ColorMode::Basic.map(LIGHT.red), Color::Red);
     }
 
     #[test]
