@@ -24,7 +24,6 @@ fn main() -> std::process::ExitCode {
     use app::{RunOpts, StartMode};
     use claude_usage_widget_linux::{face::parse_args, paths, store::LinuxStore};
     use std::process::ExitCode;
-    use usage_core::session::SessionStore;
 
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let args = match parse_args(&argv) {
@@ -75,10 +74,12 @@ fn main() -> std::process::ExitCode {
     if let Some(url) = args.signin_url.clone() {
         signin::set_url_override(url);
     }
-    let start = if cfg!(debug_assertions) && (args.demo || args.stall_source || args.signin_smoke || args.about_smoke) {
+    let start = if cfg!(debug_assertions) && (args.demo || args.stall_source || args.signin_smoke || args.about_smoke || args.first_launch_smoke) {
         #[cfg(debug_assertions)]
         {
-            if args.about_smoke {
+            if args.first_launch_smoke {
+                StartMode::FirstLaunchSmoke
+            } else if args.about_smoke {
                 StartMode::AboutSmoke
             } else if args.signin_smoke {
                 StartMode::SigninSmoke
@@ -93,10 +94,7 @@ fn main() -> std::process::ExitCode {
             StartMode::NeedSignIn
         }
     } else {
-        match LinuxStore::new_desktop().load() {
-            Some(s) => StartMode::Session(s),
-            None => StartMode::NeedSignIn,
-        }
+        app::start_for(LinuxStore::new_desktop().load_state())
     };
     let opts = RunOpts {
         dir,

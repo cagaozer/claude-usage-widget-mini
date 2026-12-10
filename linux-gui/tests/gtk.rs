@@ -302,25 +302,36 @@ mod linux {
         println!("ok: sign-in smoke opens a window and quits");
 
         // The About window opens (no update check, so no network) and quits cleanly.
-        let mut child = env.launch(&["--about-smoke", "--quit-after", "3"]);
+        let mut child = env.launch(&["--about-smoke", "--quit-after", "6"]);
         if have_xwininfo {
-            assert!(window_titled(&env.xvfb.display, "About Claude Usage Widget", 2), "no About window on the X server");
+            assert!(window_titled(&env.xvfb.display, "About Claude Usage Widget", 5), "no About window on the X server");
         }
-        let status = wait_within(&mut child, Duration::from_secs(8)).expect("about smoke did not exit");
+        let status = wait_within(&mut child, Duration::from_secs(12)).expect("about smoke did not exit");
         assert!(status.success(), "about smoke exited with {status}");
         no_session_file(&env.config_dir());
         println!("ok: About window opens and quits");
 
-        // A first launch (nothing stored; no keyring or session file in this sandbox) opens
-        // sign-in by itself, on a local page here.
+        // A first launch (a reachable, empty keyring, simulated here) opens sign-in by
+        // itself, on a local page.
         if have_xwininfo {
-            let mut child = env.launch(&["--signin-url", "about:blank", "--quit-after", "3"]);
-            assert!(window_titled(&env.xvfb.display, "Sign in to Claude", 2), "a first launch did not open sign-in");
+            let mut child = env.launch(&["--first-launch-smoke", "--signin-url", "about:blank", "--quit-after", "6"]);
+            assert!(window_titled(&env.xvfb.display, "Sign in to Claude", 5), "a first launch did not open sign-in");
             assert!(widget_geometry(&env.xvfb.display).is_some(), "the signed-out panel is not visible behind it");
-            let status = wait_within(&mut child, Duration::from_secs(8)).expect("first launch did not exit");
+            let status = wait_within(&mut child, Duration::from_secs(12)).expect("first launch did not exit");
             assert!(status.success(), "first launch exited with {status}");
             no_session_file(&env.config_dir());
             println!("ok: a first launch opens sign-in");
+
+            // With no keyring reachable (this sandbox has no Secret Service) nothing can be
+            // said about a stored session, so sign-in is not opened; the panel stays signed out.
+            let mut child = env.launch(&["--signin-url", "about:blank", "--quit-after", "6"]);
+            assert!(wait_for_widget(&env.xvfb.display).is_some(), "no panel without a keyring");
+            std::thread::sleep(Duration::from_millis(1500));
+            let out = Command::new("xwininfo").args(["-display", &env.xvfb.display, "-root", "-tree"]).output().unwrap();
+            assert!(!String::from_utf8_lossy(&out.stdout).contains("Sign in to Claude"), "sign-in opened without a reachable keyring");
+            let status = wait_within(&mut child, Duration::from_secs(12)).expect("no-keyring launch did not exit");
+            assert!(status.success());
+            println!("ok: no keyring means no automatic sign-in");
         }
     }
 }

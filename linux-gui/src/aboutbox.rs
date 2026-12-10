@@ -131,7 +131,9 @@ fn start_check() {
         return;
     }
     std::thread::spawn(move || {
-        let status = update::check();
+        // A panic in the check must not leave the window waiting forever.
+        let status = std::panic::catch_unwind(update::check)
+            .unwrap_or_else(|_| UpdateStatus::Failed("the check stopped unexpectedly".into()));
         glib::MainContext::default().invoke(move || deliver(id, status));
     });
 }
@@ -155,8 +157,8 @@ fn deliver(id: u64, status: UpdateStatus) {
 
 fn open_download_page() {
     let Some((window, url)) = with_state(|s| (s.window.clone(), s.url.clone())) else { return };
-    if let Err(e) = gtk::show_uri_on_window(Some(&window), &url, 0) {
-        let _ = e; // the reason is of no use to the user; show where to go instead
+    if gtk::show_uri_on_window(Some(&window), &url, 0).is_err() {
+        // The reason is of no use to the user; show where to go instead.
         with_state(|s| s.status.set_text(&format!("Couldn't open a browser. The page is {url}")));
     }
 }

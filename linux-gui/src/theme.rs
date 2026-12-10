@@ -13,16 +13,16 @@ const KEY: &str = "color-scheme";
 /// `color_scheme` is GNOME's value if it could be read ("default", "prefer-dark",
 /// "prefer-light"); `theme_name` and `prefer_dark` are GTK's own settings.
 pub fn decide(color_scheme: Option<&str>, theme_name: Option<&str>, prefer_dark: bool) -> bool {
+    let gtk_dark = theme_name.is_some_and(|n| n.to_lowercase().ends_with("-dark")) || prefer_dark;
     match color_scheme {
-        Some("prefer-dark") => return true,
-        Some("prefer-light") => return false,
-        _ => {} // "default" (no preference) or unknown: ask the GTK theme
+        Some("prefer-dark") => true,
+        Some("prefer-light") => false,
+        // GNOME's "default" is its light look, unless the GTK theme itself is dark.
+        Some(_) => gtk_dark,
+        // No GNOME setting at all: the GTK theme, else today's dark look.
+        // (A dark theme says dark, and nothing at all also means dark.)
+        None => true,
     }
-    if theme_name.is_some_and(|n| n.to_lowercase().ends_with("-dark")) || prefer_dark {
-        return true;
-    }
-    // Nothing says light: today's look.
-    true
 }
 
 /// GNOME's interface settings, if this desktop has the schema and the key. Looked up in
@@ -65,17 +65,20 @@ mod tests {
     }
 
     #[test]
-    fn default_scheme_falls_through_to_the_gtk_theme() {
+    fn default_scheme_is_light_unless_the_gtk_theme_is_dark() {
+        assert!(!decide(Some("default"), Some("Yaru"), false));
+        assert!(!decide(Some("default"), None, false));
         assert!(decide(Some("default"), Some("Yaru-dark"), false));
         assert!(decide(Some("default"), Some("Adwaita-Dark"), false));
         assert!(decide(Some("default"), Some("Adwaita"), true));
-        assert!(decide(None, Some("Adwaita-dark"), false));
+        assert!(!decide(Some("something-new"), Some("Adwaita"), false));
     }
 
     #[test]
-    fn no_hint_at_all_is_dark() {
+    fn no_schema_follows_the_gtk_theme_else_dark() {
+        assert!(decide(None, Some("Adwaita-dark"), false));
+        assert!(decide(None, Some("Adwaita"), true));
+        assert!(decide(None, Some("Adwaita"), false));
         assert!(decide(None, None, false));
-        assert!(decide(Some("default"), Some("Adwaita"), false));
-        assert!(decide(Some("something-new"), None, false));
     }
 }

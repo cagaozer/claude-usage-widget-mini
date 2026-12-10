@@ -18,6 +18,7 @@ use std::time::Duration;
 use gtk::glib::{self, ControlFlow};
 use gtk::prelude::*;
 use gtk::{cairo, gdk};
+use claude_usage_widget_linux::store::LoadState;
 use usage_core::controller::{Controller, Effect, Sink};
 use usage_core::fetcher::Event;
 use usage_core::geometry::{clamp_to_work_areas, default_position};
@@ -30,7 +31,11 @@ use usage_core::view::AppState;
 use crate::{aboutbox, draw, menu, signin, theme, window};
 
 pub enum StartMode {
+    /// The keyring answered and holds no session: a first launch, so sign-in opens at once.
     NeedSignIn,
+    /// No session and no way to tell whether one exists (keyring locked or missing): the
+    /// signed-out panel, and sign-in only when the user asks.
+    SignedOut,
     Session(Session),
     #[cfg(debug_assertions)]
     Demo,
@@ -38,6 +43,9 @@ pub enum StartMode {
     /// and nothing is stored.
     #[cfg(debug_assertions)]
     SigninSmoke,
+    /// Debug builds only: a first launch with nothing stored (sign-in opens by itself).
+    #[cfg(debug_assertions)]
+    FirstLaunchSmoke,
     /// Debug builds only: demo data, with the About window opened at once (never checks).
     #[cfg(debug_assertions)]
     AboutSmoke,
@@ -263,6 +271,16 @@ impl App {
     }
 }
 
+/// What to start with, given what the store found. Sign-in opens by itself only when the
+/// keyring was reachable and empty; a locked or missing keyring may still hold a session.
+pub fn start_for(found: LoadState) -> StartMode {
+    match found {
+        LoadState::Session(s) => StartMode::Session(s),
+        LoadState::Empty => StartMode::NeedSignIn,
+        LoadState::Locked | LoadState::Unavailable => StartMode::SignedOut,
+    }
+}
+
 /// Create the widget and run the GTK main loop. Returns when the widget quits.
 pub fn run(start: StartMode, opts: RunOpts) -> ExitCode {
     let settings = Settings::load(&opts.dir);
@@ -271,10 +289,13 @@ pub fn run(start: StartMode, opts: RunOpts) -> ExitCode {
     #[cfg(debug_assertions)]
     let about_smoke = matches!(start, StartMode::AboutSmoke);
     // A first launch (nothing stored) asks the user to sign in without waiting for a click.
+    #[cfg(debug_assertions)]
+    let first_launch = matches!(start, StartMode::NeedSignIn | StartMode::FirstLaunchSmoke);
+    #[cfg(not(debug_assertions))]
     let first_launch = matches!(start, StartMode::NeedSignIn);
     let store: Box<dyn SessionStore> = match start {
         #[cfg(debug_assertions)]
-        StartMode::Demo | StartMode::Stalled | StartMode::SigninSmoke | StartMode::AboutSmoke => Box::new(DemoStore),
+        StartMode::Demo | StartMode::Stalled | StartMode::SigninSmoke | StartMode::AboutSmoke | StartMode::FirstLaunchSmoke => Box::new(DemoStore),
         // The desktop face never writes the key to a file (it only reads the console's).
         _ => Box::new(claude_usage_widget_linux::store::LinuxStore::new_desktop()),
     };
@@ -316,7 +337,9 @@ pub fn run(start: StartMode, opts: RunOpts) -> ExitCode {
     with_app(|a| {
         let fx = match start {
             StartMode::Session(s) => a.ctl.start_with_session(s),
-            StartMode::NeedSignIn => a.ctl.set_state(AppState::SignedOut),
+            StartMode::NeedSignIn | StartMode::SignedOut => a.ctl.set_state(AppState::SignedOut),
+            #[cfg(debug_assertions)]
+            StartMode::FirstLaunchSmoke => a.ctl.set_state(AppState::SignedOut),
             #[cfg(debug_assertions)]
             StartMode::Demo | StartMode::AboutSmoke => {
                 let mut fx = a.ctl.set_state(AppState::Loading);
@@ -350,12 +373,7 @@ pub fn run(start: StartMode, opts: RunOpts) -> ExitCode {
     }
     // Follow the desktop's light/dark choice while running.
     let desktop = with_app(|a| a.desktop_settings.clone()).flatten();
-    theme::watch(desktop.as_ref(), || {
-        with_app(|a| {
-            a.system_dark = theme::system_dark(a.desktop_settings.as_ref());
-            a.area.queue_draw();
-        });
-    });
+    theme::watch(desktop.as_ref(), on_system_theme_changed);
 
     // Redraw once a minute so countdowns stay current between fetches.
     glib::timeout_add_seconds_local(60, || {
@@ -461,6 +479,10 @@ pub fn on_release(button: u32, x: f64, y: f64) {
 
 /// Open the sign-in window, or bring it to the front if it is already open.
 pub fn begin_sign_in() {
+    // Nothing new once the app is leaving (a menu click or idle callback can arrive late).
+    if with_app(|a| a.ctl.quitting).unwrap_or(true) {
+        return;
+    }
     if signin::is_open() {
         signin::present();
         return;
@@ -470,6 +492,18 @@ pub fn begin_sign_in() {
         with_app(|a| a.run_effects(fx));
     }
     signin::open(Box::new(sign_in_done));
+}
+
+/// The desktop's light/dark choice may have changed: read it again and redraw. If a handler
+/// further up the stack holds the app state, try again from the main loop.
+fn on_system_theme_changed() {
+    let done = with_app(|a| {
+        a.system_dark = theme::system_dark(a.desktop_settings.as_ref());
+        a.area.queue_draw();
+    });
+    if done.is_none() {
+        glib::idle_add_local_once(on_system_theme_changed);
+    }
 }
 
 /// Open the About window (or bring the open one to the front).
@@ -580,6 +614,15 @@ pub fn quit() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_empty_reachable_keyring_opens_sign_in_by_itself() {
+        let s = Session { session_key: "k".into(), last_active_org: None };
+        assert!(matches!(start_for(LoadState::Session(s)), StartMode::Session(_)));
+        assert!(matches!(start_for(LoadState::Empty), StartMode::NeedSignIn));
+        assert!(matches!(start_for(LoadState::Locked), StartMode::SignedOut));
+        assert!(matches!(start_for(LoadState::Unavailable), StartMode::SignedOut));
+    }
 
     /// A press, then the window manager reports each step of the drag.
     fn drag(t: &mut PosTracker, steps: &[(i32, i32)]) -> u64 {

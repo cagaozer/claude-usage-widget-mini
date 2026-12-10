@@ -58,6 +58,19 @@ pub trait SecretBackend {
     fn delete(&self) -> Result<(), SecretError>;
 }
 
+/// What a look at the stored session found. `load()` folds everything but `Session` into
+/// `None`; a face that must tell "nothing stored" from "couldn't look" uses `load_state`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LoadState {
+    Session(Session),
+    /// The keyring answered and holds nothing usable (and no file does): a first launch.
+    Empty,
+    /// A keyring exists but is locked, dismissed or failing: a session may be in there.
+    Locked,
+    /// No keyring on the bus and no file: nowhere a session could be kept.
+    Unavailable,
+}
+
 pub struct LinuxStore<B: SecretBackend> {
     backend: B,
     /// The private config directory; `None` means no file storage is possible.
@@ -108,6 +121,27 @@ impl<B: SecretBackend> LinuxStore<B> {
         }
     }
 
+    /// Like `load`, but says why there is no session.
+    pub fn load_state(&self) -> LoadState {
+        let (keyring, reachable) = match self.keyring_copy() {
+            Ok(k) => (k, true),
+            // No keyring at all: the file is the only store.
+            Err(SecretError::Unavailable) => (None, false),
+            // A keyring exists but is locked or failing: a plain file may predate it and
+            // hold an old key, so don't let it stand in.
+            Err(_) => return LoadState::Locked,
+        };
+        let best = match (keyring, self.file_copy()) {
+            (Some(k), Some(f)) => Some(if f.saved_at > k.saved_at { f } else { k }),
+            (k, f) => k.or(f),
+        };
+        match best {
+            Some(b) => LoadState::Session(Session { session_key: b.session_key, last_active_org: b.last_active_org }),
+            None if reachable => LoadState::Empty,
+            None => LoadState::Unavailable,
+        }
+    }
+
     fn file_path(&self) -> Option<PathBuf> {
         self.dir.as_ref().map(|d| d.join(FILE_NAME))
     }
@@ -145,19 +179,10 @@ impl<B: SecretBackend> LinuxStore<B> {
 
 impl<B: SecretBackend> SessionStore for LinuxStore<B> {
     fn load(&self) -> Option<Session> {
-        let keyring = match self.keyring_copy() {
-            Ok(k) => k,
-            // No keyring at all: the file is the only store.
-            Err(SecretError::Unavailable) => None,
-            // A keyring exists but is locked or failing: a plain file may predate it and
-            // hold an old key, so don't let it stand in.
-            Err(_) => return None,
-        };
-        let best = match (keyring, self.file_copy()) {
-            (Some(k), Some(f)) => Some(if f.saved_at > k.saved_at { f } else { k }),
-            (k, f) => k.or(f),
-        }?;
-        Some(Session { session_key: best.session_key, last_active_org: best.last_active_org })
+        match self.load_state() {
+            LoadState::Session(s) => Some(s),
+            _ => None,
+        }
     }
 
     fn save(&self, s: &Session) -> io::Result<()> {
@@ -355,6 +380,28 @@ mod tests {
         std::fs::write(tmp.path().join("session.json"), stored_json("B", 2)).unwrap();
         st.clear();
         assert!(!tmp.path().join("session.json").exists());
+    }
+
+    #[test]
+    fn load_state_tells_the_cases_apart() {
+        let (tmp, st) = store(FakeSecret::ok());
+        assert_eq!(st.load_state(), LoadState::Empty);
+        *st.backend.slot.borrow_mut() = Some("garbage".into());
+        assert_eq!(st.load_state(), LoadState::Empty);
+        *st.backend.slot.borrow_mut() = Some(stored_json("A", 1));
+        assert_eq!(st.load_state(), LoadState::Session(Session { session_key: "A".into(), last_active_org: None }));
+        for e in [SecretError::Denied, SecretError::Other("boom".into())] {
+            *st.backend.err.borrow_mut() = Some(e);
+            assert_eq!(st.load_state(), LoadState::Locked);
+        }
+        // No keyring: Unavailable without a file, the session with one.
+        *st.backend.err.borrow_mut() = Some(SecretError::Unavailable);
+        assert_eq!(st.load_state(), LoadState::Unavailable);
+        std::fs::write(tmp.path().join("session.json"), stored_json("F", 1)).unwrap();
+        assert_eq!(st.load_state(), LoadState::Session(Session { session_key: "F".into(), last_active_org: None }));
+        // A locked keyring stays Locked whatever a stale file says.
+        *st.backend.err.borrow_mut() = Some(SecretError::Denied);
+        assert_eq!(st.load_state(), LoadState::Locked);
     }
 
     #[test]
