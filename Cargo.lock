@@ -85,6 +85,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "claude_usage_widget_linux"
+version = "0.1.1"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "usage_core",
+]
+
+[[package]]
 name = "claude_usage_widget_mac"
 version = "0.1.1"
 dependencies = [

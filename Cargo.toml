@@ -1,6 +1,6 @@
 # Cargo workspace: a platform-neutral core shared by the Windows and macOS front ends.
 [workspace]
-members = ["core", "windows", "macos"]
+members = ["core", "windows", "macos", "linux"]
 resolver = "2"
 
 # Profiles only take effect at the workspace root.

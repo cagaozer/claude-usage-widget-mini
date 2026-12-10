@@ -1,0 +1,25 @@
+[package]
+name = "claude_usage_widget_linux"
+version = "0.1.1"
+edition = "2021"
+description = "Claude usage widget for Linux: a terminal (console) face and a desktop launcher"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "claude_usage_widget_linux"
+path = "src/lib.rs"
+
+[[bin]]
+name = "claude-usage-widget"
+path = "src/main.rs"
+
+# Everything here is Linux-only. On other targets this crate compiles to an empty `main`
+# so `cargo build --workspace` works anywhere.
+[target.'cfg(target_os = "linux")'.dependencies]
+usage_core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tempfile = "3"
