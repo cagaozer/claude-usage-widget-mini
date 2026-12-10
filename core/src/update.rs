@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 use std::time::Duration;
 
 const LATEST_URL: &str = "https://api.github.com/repos/cagaozer/claude-usage-widget-mini/releases/latest";
-const USER_AGENT: &str = concat!("ClaudeUsageWidget/", env!("CARGO_PKG_VERSION"));
+use crate::source::USER_AGENT;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum UpdateStatus {
@@ -104,13 +104,20 @@ fn check_version(http: &impl Http, current: &str) -> UpdateStatus {
             let url = json
                 .get("html_url")
                 .and_then(|u| u.as_str())
-                .filter(|u| u.strip_prefix(REPO_URL).is_some_and(|rest| rest.starts_with('/')))
+                .filter(|u| is_repo_url(u))
                 .unwrap_or(RELEASES_URL);
             let version = tag.trim().trim_start_matches(['v', 'V']).to_string();
             UpdateStatus::Available { version, url: url.to_string() }
         }
         Some(_) => UpdateStatus::UpToDate(current.to_string()),
     }
+}
+
+/// Only pages under this repo, in plain URL characters, are ever opened: faces hand the
+/// URL to the system's opener, and quotes, spaces or `&` must never reach a shell.
+fn is_repo_url(u: &str) -> bool {
+    u.strip_prefix(REPO_URL).is_some_and(|rest| rest.starts_with('/'))
+        && u.chars().all(|c| c.is_ascii_alphanumeric() || "/:._~%-".contains(c))
 }
 
 pub fn check_with(http: &impl Http) -> UpdateStatus {
@@ -196,6 +203,12 @@ mod tests {
         let st = run(r#"{"tag_name":"v0.3.0","html_url":"https://github.com/cagaozer/claude-usage-widget-mini-evil/x"}"#);
         // Shares the repo URL as a string prefix but is a different repository.
         assert_eq!(st.url(), RELEASES_URL);
+        for bad in ["/releases/x&calc", "/releases/x y", "/releases/x\"q", "/releases/x^y"] {
+            let json = format!(r#"{{"tag_name":"v0.3.0","html_url":{}}}"#, serde_json::json!(format!("{REPO_URL}{bad}")));
+            assert_eq!(run(&json).url(), RELEASES_URL, "{bad}");
+        }
+        let ok = format!(r#"{{"tag_name":"v0.3.0","html_url":"{REPO_URL}/releases/tag/v0.3.0"}}"#);
+        assert_eq!(run(&ok).url(), format!("{REPO_URL}/releases/tag/v0.3.0"));
     }
 
     #[test]

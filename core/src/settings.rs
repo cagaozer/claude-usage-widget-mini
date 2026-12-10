@@ -24,6 +24,13 @@ pub enum Theme {
 /// The theme choices in menu order.
 pub const THEME_CHOICES: [Theme; 3] = [Theme::System, Theme::Dark, Theme::Light];
 
+/// Reads `theme` leniently: an unknown, misspelt or null value means `System`, so one
+/// bad field never resets the rest of the file (serde would otherwise fail the whole load).
+fn lenient_theme<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Theme, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(Theme::deserialize(v).unwrap_or_default())
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -31,6 +38,7 @@ pub struct Settings {
     pub interval_secs: u32,
     pub pos: Option<(i32, i32)>,
     pub org_id: Option<String>,
+    #[serde(deserialize_with = "lenient_theme")]
     pub theme: Theme,
 }
 
@@ -108,6 +116,17 @@ mod tests {
         assert_eq!(s(63, 60).opacity_pct, 70);
         assert_eq!(s(0, 60).opacity_pct, 50);
         assert_eq!(s(85, 300), Settings { opacity_pct: 85, interval_secs: 300, ..Settings::default() });
+    }
+
+    #[test]
+    fn unknown_theme_keeps_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        for bad in [r#""sepia""#, r#""Light""#, "null", "3"] {
+            let json = format!(r#"{{"opacity_pct":70,"interval_secs":300,"theme":{bad}}}"#);
+            std::fs::write(dir.path().join("settings.json"), json).unwrap();
+            let s = Settings::load(dir.path());
+            assert_eq!((s.opacity_pct, s.interval_secs, s.theme), (70, 300, Theme::System), "theme {bad}");
+        }
     }
 
     #[test]

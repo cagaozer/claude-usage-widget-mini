@@ -38,7 +38,8 @@ pub fn classify(status: u16, body: &str) -> Option<FetchError> {
 }
 
 const BASE: &str = "https://claude.ai/api";
-const USER_AGENT: &str = concat!("ClaudeUsageWidget/", env!("CARGO_PKG_VERSION"));
+/// The honest User-Agent every request from the widget sends.
+pub(crate) const USER_AGENT: &str = concat!("ClaudeUsageWidget/", env!("CARGO_PKG_VERSION"));
 
 /// Plain HTTPS backend. One agent (connection pool) reused for the life of the source.
 pub struct HttpSource {
