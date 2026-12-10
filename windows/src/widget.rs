@@ -345,6 +345,11 @@ fn begin_sign_in(hwnd: HWND) {
     a.run_effects(fx);
 }
 
+/// Only the project's own pages are ever handed to the shell.
+fn is_repo_page(url: &str) -> bool {
+    url == about::REPO_URL || url.starts_with(&format!("{}/", about::REPO_URL))
+}
+
 /// NUL-terminated UTF-16 for the Win32 text parameters.
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -354,7 +359,7 @@ fn wide(s: &str) -> Vec<u16> {
 /// Nested message loop: callers must not hold `&App` across this.
 fn message_box(hwnd: HWND, text: &str, style: MESSAGEBOX_STYLE) -> bool {
     let (text, title) = (wide(text), wide(ABOUT_TITLE));
-    let r = unsafe { MessageBoxW(Some(hwnd), PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), style | MB_ICONINFORMATION | MB_TOPMOST) };
+    let r = unsafe { MessageBoxW(Some(hwnd), PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), style | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND) };
     r == IDYES
 }
 
@@ -371,7 +376,8 @@ fn show_about(hwnd: HWND) {
     }
     let raw = hwnd.0 as isize;
     std::thread::spawn(move || {
-        let status = update::check();
+        let status = std::panic::catch_unwind(update::check)
+            .unwrap_or_else(|_| UpdateStatus::Failed("the check stopped unexpectedly".into()));
         *UPDATE_RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
         let posted = unsafe { PostMessageW(Some(HWND(raw as *mut _)), wm_update(), WPARAM(0), LPARAM(0)) };
         if posted.is_err() {
@@ -390,9 +396,18 @@ fn show_update_result(hwnd: HWND) {
         if message_box(hwnd, &format!("{message}\n\nOpen the download page?"), MB_YESNO) {
             // `url()` is the release page (checked by core) or the releases list; opened
             // directly by the shell, never through a command line.
-            let url = wide(status.url());
-            unsafe {
-                let _ = ShellExecuteW(Some(hwnd), w!("open"), PCWSTR(url.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+            let url = status.url();
+            if !is_repo_page(url) {
+                message_box(hwnd, &format!("Not opening an unexpected address. The page is {url}"), MB_OK);
+            } else {
+                let wurl = wide(url);
+                let r = unsafe {
+                    ShellExecuteW(Some(hwnd), w!("open"), PCWSTR(wurl.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL)
+                };
+                // ShellExecute reports failure as a value of 32 or less.
+                if (r.0 as isize) <= 32 {
+                    message_box(hwnd, &format!("Couldn't open a browser. The page is {url}"), MB_OK);
+                }
             }
         }
     } else {
@@ -831,6 +846,17 @@ mod tests {
             SendMessageW(w.hwnd, WM_APP + 1, Some(WPARAM(0)), Some(LPARAM(0x1234_5678)));
         }
         assert!(alive(w.hwnd));
+    }
+
+    #[test]
+    fn only_repo_pages_are_opened() {
+        assert!(is_repo_page(about::REPO_URL));
+        assert!(is_repo_page(about::RELEASES_URL));
+        assert!(is_repo_page(&format!("{}/releases/tag/v1.0.0", about::REPO_URL)));
+        assert!(!is_repo_page(&format!("{}-evil/x", about::REPO_URL)));
+        assert!(!is_repo_page("https://evil.example/releases"));
+        assert!(!is_repo_page("calc.exe"));
+        assert!(!is_repo_page(""));
     }
 
     #[test]
