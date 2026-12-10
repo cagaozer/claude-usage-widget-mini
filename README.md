@@ -265,7 +265,9 @@ To remove everything: quit the widget, delete the app, delete the
 To remove everything: `claude-usage-widget --sign-out`, then delete the two programs,
 the `.desktop` and icon files you copied, and the `~/.config/claude-usage-widget` folder.
 
-Every settings file also holds your theme choice. On every system, **Sign out** in the menu deletes the widget's saved session. It doesn't
+Every settings file also holds your theme choice.
+
+On every system, **Sign out** in the menu deletes the widget's saved session. It doesn't
 sign you out of claude.ai in your browser or elsewhere.
 
 ## How it works
