@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Runs the desktop binary against a private X server (Xvfb), so no window ever reaches
 //! the real desktop. One test file with no harness: GTK wants the main thread, and the
-//! checks run one after another. Debug builds only (`--demo` and `--quit-after` don't
+//! checks run one after another. Debug builds only (`--demo`, `--stall-source` and `--quit-after` don't
 //! exist in release builds).
 //!
 //! Skips (exit 0) on other OSes, in release builds, and when Xvfb or xwininfo isn't
@@ -176,6 +176,32 @@ mod linux {
             }
         }
         println!("ok: position restored and clamped");
+
+        // A request stuck for 10 s must not hold up quitting: through the normal path
+        // (`--quit-after`) and on SIGTERM, the process ends well inside a second.
+        let mut child = env.launch(&["--stall-source", "--quit-after", "1.5"]);
+        let began = Instant::now();
+        let status = wait_within(&mut child, Duration::from_secs(5)).expect("quit hung on a stalled request");
+        assert!(status.success(), "stalled quit exited with {status}");
+        assert!(began.elapsed() < Duration::from_millis(2500), "quit waited for the request: {:?}", began.elapsed());
+        println!("ok: quit is fast with a stalled request");
+
+        let mut child = env.launch(&["--stall-source"]);
+        if have_xwininfo {
+            wait_for_widget(&env.xvfb.display).expect("no widget window on the X server");
+        } else {
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+        std::thread::sleep(Duration::from_millis(500)); // let the fetch start and stall
+        let sent = Command::new("kill").args(["-TERM", &child.id().to_string()]).status().expect("run kill");
+        assert!(sent.success());
+        let began = Instant::now();
+        let status = wait_within(&mut child, Duration::from_secs(5)).expect("SIGTERM did not end the widget");
+        assert!(status.success(), "SIGTERM exit was {status}");
+        assert!(began.elapsed() < Duration::from_secs(1), "SIGTERM took {:?}", began.elapsed());
+        assert!(env.config_dir().join("settings.json").is_file());
+        no_session_file(&env.config_dir());
+        println!("ok: SIGTERM quits fast with a stalled request");
     }
 }
 

@@ -9,6 +9,8 @@ mod app;
 #[cfg(target_os = "linux")]
 mod draw;
 #[cfg(target_os = "linux")]
+mod menu;
+#[cfg(target_os = "linux")]
 mod window;
 
 #[cfg(target_os = "linux")]
@@ -61,10 +63,14 @@ fn main() -> std::process::ExitCode {
 
     // The stored session, from the keyring only (the desktop face never uses a file).
     // Demo mode (debug builds) never reads it.
-    let start = if cfg!(debug_assertions) && args.demo {
+    let start = if cfg!(debug_assertions) && (args.demo || args.stall_source) {
         #[cfg(debug_assertions)]
         {
-            StartMode::Demo
+            if args.stall_source {
+                StartMode::Stalled
+            } else {
+                StartMode::Demo
+            }
         }
         #[cfg(not(debug_assertions))]
         {

@@ -42,6 +42,8 @@ pub fn choose(flags: Flags, env: Env) -> Face {
 pub struct Args {
     pub flags: Flags,
     pub demo: bool,
+    /// Debug builds only: a source whose requests hang for 10 s (quit-latency tests).
+    pub stall_source: bool,
     pub sign_in: bool,
     pub sign_out: bool,
     pub quit_after: Option<f64>,
@@ -50,7 +52,7 @@ pub struct Args {
     pub version: bool,
 }
 
-/// Parse arguments (without the program name). `--demo`, `--quit-after` and `--panic-after` are debug-only.
+/// Parse arguments (without the program name). `--demo`, `--stall-source`, `--quit-after` and `--panic-after` are debug-only.
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut out = Args::default();
     let mut it = args.iter();
@@ -63,6 +65,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--help" | "-h" => out.help = true,
             "--version" | "-V" => out.version = true,
             "--demo" if cfg!(debug_assertions) => out.demo = true,
+            "--stall-source" if cfg!(debug_assertions) => out.stall_source = true,
             "--quit-after" if cfg!(debug_assertions) => {
                 let v = it.next().ok_or("--quit-after needs a number of seconds")?;
                 out.quit_after = Some(v.parse().map_err(|_| format!("bad --quit-after value: {v}"))?);

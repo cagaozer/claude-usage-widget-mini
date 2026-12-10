@@ -8,7 +8,6 @@ use gtk::glib::Propagation;
 use gtk::prelude::*;
 use usage_core::geometry::Rect;
 use usage_core::layout::W;
-use usage_core::menu::{MenuEntry, MenuItem};
 
 use crate::app;
 
@@ -52,9 +51,7 @@ pub fn create(height: i32, opacity_pct: u8) -> Widgets {
         Propagation::Proceed
     });
     area.connect_button_press_event(|_, ev| {
-        let (x, y) = ev.position();
-        let (rx, ry) = ev.root();
-        app::on_press(ev.button(), x, y, rx as i32, ry as i32, ev.time());
+        app::on_press(ev);
         Propagation::Stop
     });
     area.connect_button_release_event(|_, ev| {
@@ -92,45 +89,4 @@ pub fn work_areas() -> (Vec<Rect>, Rect) {
         .or_else(|| areas.first().copied())
         .unwrap_or_default();
     (areas, primary)
-}
-
-/// A popup menu for the shared menu model. Items call `app::on_menu_command` with their id.
-pub fn build_menu(entries: &[MenuEntry]) -> gtk::Menu {
-    fn connect(widget: &impl IsA<gtk::MenuItem>, id: usize) {
-        widget.connect_activate(move |_| app::on_menu_command(id));
-    }
-    // Items inside a submenu are a choice among alternatives: all get a check column,
-    // so the labels line up whether or not one is checked.
-    fn add(menu: &gtk::Menu, it: &MenuItem, choice: bool) {
-        if choice {
-            let w = gtk::CheckMenuItem::with_label(&it.label);
-            w.set_active(it.checked);
-            w.set_sensitive(it.enabled);
-            connect(&w, it.id);
-            menu.append(&w);
-        } else {
-            let w = gtk::MenuItem::with_label(&it.label);
-            w.set_sensitive(it.enabled);
-            connect(&w, it.id);
-            menu.append(&w);
-        }
-    }
-    let menu = gtk::Menu::new();
-    for entry in entries {
-        match entry {
-            MenuEntry::Item(it) => add(&menu, it, false),
-            MenuEntry::Separator => menu.append(&gtk::SeparatorMenuItem::new()),
-            MenuEntry::Submenu(title, items) => {
-                let sub = gtk::Menu::new();
-                for it in items {
-                    add(&sub, it, true);
-                }
-                let head = gtk::MenuItem::with_label(title);
-                head.set_submenu(Some(&sub));
-                menu.append(&head);
-            }
-        }
-    }
-    menu.show_all();
-    menu
 }

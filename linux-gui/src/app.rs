@@ -22,18 +22,21 @@ use usage_core::controller::{Controller, Effect, Sink};
 use usage_core::fetcher::Event;
 use usage_core::geometry::{clamp_to_work_areas, default_position};
 use usage_core::layout::{content_height, W};
-use usage_core::menu::{build_menu, menu_action, Action, MenuSnapshot};
+use usage_core::menu::MenuSnapshot;
 use usage_core::session::{Session, SessionStore};
 use usage_core::settings::Settings;
 use usage_core::view::AppState;
 
-use crate::{draw, window};
+use crate::{draw, menu, window};
 
 pub enum StartMode {
     NeedSignIn,
     Session(Session),
     #[cfg(debug_assertions)]
     Demo,
+    /// Debug builds only: every request hangs for 10 s (tests that quitting never waits for one).
+    #[cfg(debug_assertions)]
+    Stalled,
 }
 
 /// What `main` hands over besides the start mode.
@@ -50,14 +53,14 @@ const SAVE_DELAY: Duration = Duration::from_millis(500);
 /// How long a press may go without the window moving before it no longer counts as a drag.
 const PRESS_GRACE: Duration = Duration::from_secs(3);
 
-struct App {
-    ctl: Controller,
+pub struct App {
+    pub ctl: Controller,
     window: gtk::Window,
     area: gtk::DrawingArea,
     /// Org list as shown in the last context menu (see `MenuSnapshot`).
-    menu_snapshot: MenuSnapshot,
+    pub menu_snapshot: MenuSnapshot,
     /// The open popup menu, kept alive while it is shown.
-    menu: Option<gtk::Menu>,
+    pub menu: Option<gtk::Menu>,
     /// Where the window is, where the user put it, and what is on disk.
     track: PosTracker,
 }
@@ -161,7 +164,7 @@ thread_local! {
 
 /// Run `f` with the app state, unless it doesn't exist or is already borrowed further up
 /// the stack (a re-entrant GTK callback), in which case nothing happens.
-fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+pub fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|cell| cell.try_borrow_mut().ok().and_then(|mut slot| slot.as_mut().map(f)))
 }
 
@@ -181,12 +184,28 @@ impl SessionStore for DemoStore {
     fn clear(&self) {}
 }
 
+/// A source whose requests take 10 s (debug builds; see `StartMode::Stalled`).
+#[cfg(debug_assertions)]
+struct StallSource;
+
+#[cfg(debug_assertions)]
+impl usage_core::source::UsageSource for StallSource {
+    fn list_orgs(&mut self) -> Result<Vec<usage_core::usage::Org>, usage_core::source::FetchError> {
+        std::thread::sleep(Duration::from_secs(10));
+        Err(usage_core::source::FetchError::Network("stalled".into()))
+    }
+    fn fetch_usage(&mut self, _: &str) -> Result<usage_core::usage::UsageState, usage_core::source::FetchError> {
+        std::thread::sleep(Duration::from_secs(10));
+        Err(usage_core::source::FetchError::Network("stalled".into()))
+    }
+}
+
 impl App {
     fn height(&self) -> i32 {
         content_height(&self.ctl.view(chrono::Utc::now()))
     }
 
-    fn run_effects(&mut self, effects: Vec<Effect>) {
+    pub fn run_effects(&mut self, effects: Vec<Effect>) {
         for e in effects {
             match e {
                 Effect::Relayout => self.relayout(),
@@ -226,7 +245,7 @@ pub fn run(start: StartMode, opts: RunOpts) -> ExitCode {
     let settings = Settings::load(&opts.dir);
     let store: Box<dyn SessionStore> = match start {
         #[cfg(debug_assertions)]
-        StartMode::Demo => Box::new(DemoStore),
+        StartMode::Demo | StartMode::Stalled => Box::new(DemoStore),
         // The desktop face never writes the key to a file: keyring only.
         _ => Box::new(claude_usage_widget_linux::store::LinuxStore::new_keyring_only()),
     };
@@ -267,6 +286,12 @@ pub fn run(start: StartMode, opts: RunOpts) -> ExitCode {
             StartMode::Demo => {
                 let mut fx = a.ctl.set_state(AppState::Loading);
                 fx.extend(a.ctl.start(Box::new(usage_core::demo::DemoSource::default()), None));
+                fx
+            }
+            #[cfg(debug_assertions)]
+            StartMode::Stalled => {
+                let mut fx = a.ctl.set_state(AppState::Loading);
+                fx.extend(a.ctl.start(Box::new(StallSource), None));
                 fx
             }
         };
@@ -341,8 +366,11 @@ fn click_is_sign_in() -> bool {
 }
 
 /// Mouse press. Left outside the ✕ starts a window drag (unless signed out); right opens the menu.
-pub fn on_press(button: u32, x: f64, y: f64, root_x: i32, root_y: i32, time: u32) {
-    match button {
+pub fn on_press(ev: &gdk::EventButton) {
+    let (x, y) = ev.position();
+    let (rx, ry) = ev.root();
+    let (root_x, root_y, time) = (rx as i32, ry as i32, ev.time());
+    match ev.button() {
         1 if !draw::on_close(x, y) && !click_is_sign_in() => {
             // Hand the drag to the window manager. The new position is saved from the
             // configure events it causes. No borrow is held here.
@@ -352,7 +380,7 @@ pub fn on_press(button: u32, x: f64, y: f64, root_x: i32, root_y: i32, time: u32
                 w.begin_move_drag(1, root_x, root_y, time);
             }
         }
-        3 => show_menu(),
+        3 => menu::popup(ev),
         _ => {}
     }
 }
@@ -369,38 +397,8 @@ pub fn on_release(button: u32, x: f64, y: f64) {
     }
 }
 
-/// Build the popup from the shared menu model and show it at the pointer.
-fn show_menu() {
-    let Some(menu) = with_app(|a| {
-        let (entries, snap) = build_menu(&a.ctl);
-        a.menu_snapshot = snap;
-        let menu = window::build_menu(&entries);
-        a.menu = Some(menu.clone());
-        menu
-    }) else {
-        return;
-    };
-    // Returns at once; the chosen item calls `on_menu_command` from the main loop.
-    menu.popup_at_pointer(gtk::current_event().as_ref());
-}
-
-pub fn on_menu_command(id: usize) {
-    let Some(action) = with_app(|a| menu_action(id, &a.menu_snapshot)) else { return };
-    // Deferred to the main loop so nothing runs inside the menu's own signal handling.
-    glib::idle_add_local_once(move || match action {
-        Action::SignIn => begin_sign_in(),
-        Action::Quit => quit(),
-        action => {
-            with_app(|a| {
-                let fx = a.ctl.apply(action);
-                a.run_effects(fx);
-            });
-        }
-    });
-}
-
 /// Open the sign-in window. (Added with the sign-in task; until then a click does nothing.)
-fn begin_sign_in() {}
+pub fn begin_sign_in() {}
 
 /// The window moved or was resized (`configure-event`). Remember where, and write it to
 /// disk once it has been still for a moment.
