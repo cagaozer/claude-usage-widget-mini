@@ -28,21 +28,42 @@ pub fn on_close(x: f64, y: f64) -> bool {
     x >= l && x < l + w && y >= t && y < t + h
 }
 
+/// Smallest size, in points, a cell's text is shrunk to before it is cut with an ellipsis.
+const MIN_PT: f64 = 7.0;
+
 fn font(bold: bool) -> pango::FontDescription {
-    let mut f = pango::FontDescription::from_string(FONT);
+    font_in(FONT, bold)
+}
+
+fn font_in(desc: &str, bold: bool) -> pango::FontDescription {
+    let mut f = pango::FontDescription::from_string(desc);
     if bold {
         f.set_weight(pango::Weight::Bold);
     }
     f
 }
 
-/// Width in pixels of `s` on one line in the widget's font.
-#[cfg(test)]
-fn text_width(cr: &cairo::Context, s: &str, bold: bool) -> i32 {
+/// A layout of `s` in font `f`, shrunk in half-point steps (down to `MIN_PT`) until it
+/// fits `max_w` pixels. The columns are sized for Ubuntu and Cantarell; wider fallback
+/// fonts (DejaVu Sans on many distros) would otherwise cut labels like "Sonnet wk".
+fn fitted(cr: &cairo::Context, s: &str, mut f: pango::FontDescription, max_w: f64) -> pango::Layout {
     let layout = pangocairo::functions::create_layout(cr);
-    layout.set_font_description(Some(&font(bold)));
     layout.set_text(s);
-    layout.pixel_size().0
+    let mut pt = f.size() as f64 / pango::SCALE as f64;
+    loop {
+        layout.set_font_description(Some(&f));
+        if layout.pixel_size().0 as f64 <= max_w || pt <= MIN_PT {
+            return layout;
+        }
+        pt = (pt - 0.5).max(MIN_PT);
+        f.set_size((pt * pango::SCALE as f64) as i32);
+    }
+}
+
+/// Width in pixels of `s` as a cell `max_w` wide would draw it.
+#[cfg(test)]
+fn fitted_width(cr: &cairo::Context, s: &str, f: pango::FontDescription, max_w: i32) -> i32 {
+    fitted(cr, s, f, max_w as f64).pixel_size().0
 }
 
 fn set_color(cr: &cairo::Context, c: Rgb) {
@@ -60,9 +81,7 @@ enum Align {
 /// `top..top + height`; too-long text is cut with an ellipsis.
 #[allow(clippy::too_many_arguments)] // one call per text cell, mirroring the other platforms
 fn line(cr: &cairo::Context, s: &str, bold: bool, c: Rgb, (left, right): (f64, f64), top: f64, height: f64, align: Align) {
-    let layout = pangocairo::functions::create_layout(cr);
-    layout.set_font_description(Some(&font(bold)));
-    layout.set_text(s);
+    let layout = fitted(cr, s, font(bold), right - left);
     layout.set_ellipsize(pango::EllipsizeMode::End);
     layout.set_width(((right - left) * pango::SCALE as f64) as i32);
     let (tw, th) = layout.pixel_size();
@@ -174,18 +193,25 @@ mod tests {
         (s, cr)
     }
 
+    /// The longest strings fit their columns in the widget's font and in the wide
+    /// fallback fonts other distros (and the CI runner) resolve "Sans" to.
     #[test]
     fn columns_fit_longest_strings() {
         let (_s, cr) = surface(40);
         let width = |c: (i32, i32)| c.1 - c.0;
-        for s in ["Session", "Weekly", "Opus wk", "Sonnet wk"] {
-            assert!(text_width(&cr, s, true) <= width(COL_LABEL), "label {s:?} clipped");
-        }
-        for s in ["resetting…", "23h 59m", "6d 23h", "59m"] {
-            assert!(text_width(&cr, s, false) <= width(COL_REMAIN), "countdown {s:?} clipped");
-        }
-        for s in ["100%", "130%"] {
-            assert!(text_width(&cr, s, false) <= width(COL_PCT), "percent {s:?} clipped");
+        for desc in [FONT, "DejaVu Sans 9", "Noto Sans 9", "Liberation Sans 9"] {
+            for s in ["Session", "Weekly", "Opus wk", "Sonnet wk"] {
+                let w = fitted_width(&cr, s, font_in(desc, true), width(COL_LABEL));
+                assert!(w <= width(COL_LABEL), "label {s:?} clipped in {desc}");
+            }
+            for s in ["resetting…", "23h 59m", "6d 23h", "59m"] {
+                let w = fitted_width(&cr, s, font_in(desc, false), width(COL_REMAIN));
+                assert!(w <= width(COL_REMAIN), "countdown {s:?} clipped in {desc}");
+            }
+            for s in ["100%", "130%"] {
+                let w = fitted_width(&cr, s, font_in(desc, false), width(COL_PCT));
+                assert!(w <= width(COL_PCT), "percent {s:?} clipped in {desc}");
+            }
         }
         // Columns don't overlap each other or the close button, and fit the window.
         assert!(COL_LABEL.1 <= COL_BAR.0 && COL_BAR.1 <= COL_PCT.0 && COL_PCT.1 <= COL_REMAIN.0);
