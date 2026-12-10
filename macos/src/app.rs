@@ -286,7 +286,11 @@ pub fn on_menu_command(id: usize) {
         // Deferred to the next turn of the event loop so they don't run inside menu tracking.
         Action::SignIn => DispatchQueue::main().exec_async(begin_sign_in),
         Action::Quit => DispatchQueue::main().exec_async(quit),
-        Action::About => DispatchQueue::main().exec_async(|| crate::aboutbox::show(mtm())),
+        // Hop off the menu's stack, then run the modal alert from a timer, not from a
+        // main-queue block (which would stall the queue until the alert closes).
+        Action::About => DispatchQueue::main().exec_async(|| {
+            let _ = schedule_timer(0.0, false, || crate::aboutbox::show(mtm()));
+        }),
         action => {
             with_app(|a| {
                 let fx = a.ctl.apply(action);
