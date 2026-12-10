@@ -4,7 +4,8 @@
 //! checks run one after another. Debug builds only (`--demo` and `--quit-after` don't
 //! exist in release builds).
 //!
-//! Skips (exit 0) on other OSes, in release builds, and when Xvfb isn't installed.
+//! Skips (exit 0) on other OSes, in release builds, and when Xvfb or xwininfo isn't
+//! installed, unless the `CI` environment variable is set: there a missing tool is a failure.
 
 #[cfg(all(target_os = "linux", debug_assertions))]
 mod linux {
@@ -13,6 +14,10 @@ mod linux {
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
+    use usage_core::layout::{content_height, W};
+    use usage_core::view::ViewModel;
+
+    const SCREEN: (i32, i32) = (1280, 800);
     const BIN: &str = env!("CARGO_BIN_EXE_claude-usage-widget-gui");
 
     /// A throwaway X server; killed on drop.
@@ -103,10 +108,14 @@ mod linux {
     }
 
     pub fn main() {
+        let ci = std::env::var_os("CI").is_some();
         let Some(xvfb) = Xvfb::start() else {
+            assert!(!ci, "CI is set but Xvfb is not available");
             println!("skipped: Xvfb is not available");
             return;
         };
+        let have_xwininfo = Command::new("xwininfo").arg("-version").output().is_ok();
+        assert!(have_xwininfo || !ci, "CI is set but xwininfo is not available");
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir(home.path().join("run")).unwrap();
         let env = Env { xvfb, home };
@@ -133,23 +142,26 @@ mod linux {
         // The saved position is restored; one that is off every screen comes back onto
         // the screen (and stays saved, for when the monitor returns).
         let settings = env.config_dir().join("settings.json");
+        let height = content_height(&ViewModel::Message(String::new()));
         for (saved, expect) in [("[100,120]", Some((100, 120))), ("[50000,50000]", None)] {
             std::fs::write(&settings, format!("{{\"pos\":{saved}}}")).unwrap();
             let mut child = env.launch(&["--demo", "--quit-after", "3"]);
             std::thread::sleep(Duration::from_millis(1500));
-            match widget_position(&env.xvfb.display) {
-                Some(pos) => match expect {
+            if have_xwininfo {
+                let pos = widget_position(&env.xvfb.display).expect("no widget window on the X server");
+                match expect {
                     Some(e) => assert_eq!(pos, e, "position not restored"),
                     None => assert!(
-                        (0..=1280 - 252).contains(&pos.0) && (0..=800 - 56).contains(&pos.1),
+                        (0..=SCREEN.0 - W).contains(&pos.0) && (0..=SCREEN.1 - height).contains(&pos.1),
                         "off-screen position was not pulled back: {pos:?}"
                     ),
-                },
-                None => println!("skipped position check: xwininfo found no widget window"),
+                }
             }
             assert!(wait_within(&mut child, Duration::from_secs(5)).is_some_and(|s| s.success()));
-            let kept = std::fs::read_to_string(&settings).unwrap();
-            assert!(kept.contains(if expect.is_some() { "120" } else { "50000" }), "saved position lost: {kept}");
+            if expect.is_none() {
+                let kept = std::fs::read_to_string(&settings).unwrap();
+                assert!(kept.contains("50000"), "the saved spot was overwritten: {kept}");
+            }
         }
         println!("ok: position restored and clamped");
     }

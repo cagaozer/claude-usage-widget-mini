@@ -15,6 +15,9 @@ use crate::app;
 pub struct Widgets {
     pub window: gtk::Window,
     pub area: gtk::DrawingArea,
+    /// Whether the window can have transparent corners (RGBA visual and a compositor).
+    /// Without, the panel is drawn square instead of with black corners.
+    pub composited: bool,
 }
 
 /// Create the (not yet shown) window sized `W` x `height`, at `opacity_pct`.
@@ -33,8 +36,12 @@ pub fn create(height: i32, opacity_pct: u8) -> Widgets {
     window.set_focus_on_map(false);
     // RGBA visual + our own background: the corners outside the rounded rectangle stay clear.
     window.set_app_paintable(true);
-    if let Some(visual) = gtk::prelude::WidgetExt::screen(&window).and_then(|s| s.rgba_visual()) {
-        window.set_visual(Some(&visual));
+    let mut composited = false;
+    if let Some(screen) = gtk::prelude::WidgetExt::screen(&window) {
+        if let (true, Some(visual)) = (screen.is_composited(), screen.rgba_visual()) {
+            window.set_visual(Some(&visual));
+            composited = true;
+        }
     }
     window.set_opacity(opacity_pct as f64 / 100.0);
     window.set_default_size(W, height);
@@ -73,7 +80,7 @@ pub fn create(height: i32, opacity_pct: u8) -> Widgets {
         screen.connect_monitors_changed(|_| app::keep_on_screen());
         screen.connect_size_changed(|_| app::keep_on_screen());
     }
-    Widgets { window, area }
+    Widgets { window, area, composited }
 }
 
 /// Work areas of all monitors, plus the primary one, as core `Rect`s.

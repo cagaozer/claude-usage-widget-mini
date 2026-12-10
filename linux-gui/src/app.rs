@@ -56,11 +56,73 @@ struct App {
     menu_snapshot: MenuSnapshot,
     /// The open popup menu, kept alive while it is shown.
     menu: Option<gtk::Menu>,
-    /// Where the window is now (from `configure-event`) and where it was last saved.
-    pos: Option<(i32, i32)>,
-    saved_pos: Option<(i32, i32)>,
-    /// Bumped on every move; a save timer only acts if no newer move happened (debounce).
-    move_gen: u64,
+    /// Where the window is, where the user put it, and what is on disk.
+    track: PosTracker,
+    /// Whether the panel paints rounded corners (needs a compositing window system).
+    rounded: bool,
+}
+
+/// Decides when the window's position is written to disk. Only moves the user makes count:
+/// a move the app makes itself (pulling the panel back onto a screen after a monitor
+/// change) must not overwrite the saved spot, so the panel returns there when the monitor
+/// does.
+#[derive(Debug)]
+struct PosTracker {
+    /// Where the window is now.
+    live: Option<(i32, i32)>,
+    /// Where the user last put it: what gets saved.
+    wanted: Option<(i32, i32)>,
+    /// What the settings file holds (or will keep holding).
+    saved: Option<(i32, i32)>,
+    /// The spot the app itself just moved the window to; its `configure-event` is expected.
+    target: Option<(i32, i32)>,
+    /// Bumped on every user move; a save timer only acts if no newer move happened (debounce).
+    gen: u64,
+}
+
+impl PosTracker {
+    fn new(at: (i32, i32)) -> Self {
+        Self { live: Some(at), wanted: Some(at), saved: Some(at), target: None, gen: 0 }
+    }
+
+    /// The app is about to move the window to `to` by itself.
+    fn programmatic_move(&mut self, to: (i32, i32)) {
+        self.target = Some(to);
+    }
+
+    /// The window reports position `p`. Returns the debounce generation to arm a save with,
+    /// if this was a move by the user.
+    fn configured(&mut self, p: (i32, i32)) -> Option<u64> {
+        if self.live == Some(p) {
+            return None; // a resize, not a move
+        }
+        self.live = Some(p);
+        if self.target.take() == Some(p) {
+            return None; // our own move
+        }
+        self.wanted = Some(p);
+        self.gen += 1;
+        Some(self.gen)
+    }
+
+    /// The save timer for `gen` fired: the position to write, if it is still current and new.
+    fn due(&mut self, gen: u64) -> Option<(i32, i32)> {
+        if gen == self.gen {
+            self.flush()
+        } else {
+            None
+        }
+    }
+
+    /// The position to write now (at quit, or when the timer fires), if it changed.
+    fn flush(&mut self) -> Option<(i32, i32)> {
+        if self.wanted != self.saved {
+            self.saved = self.wanted;
+            self.wanted
+        } else {
+            None
+        }
+    }
 }
 
 thread_local! {
@@ -116,11 +178,13 @@ impl App {
 
     /// Move the window fully onto a monitor if it isn't. The saved position is kept, so
     /// the widget goes back there at the next start if that monitor returns.
-    fn keep_on_screen(&self) {
+    fn keep_on_screen(&mut self) {
         let (x, y) = self.window.position();
         let (areas, primary) = window::work_areas();
         let p = clamp_to_work_areas((x, y), (W, self.height()), &areas, primary);
         if p != (x, y) {
+            // Not the user's doing: don't let it replace the saved spot.
+            self.track.programmatic_move(p);
             self.window.move_(p.0, p.1);
         }
     }
@@ -160,9 +224,8 @@ pub fn run(start: StartMode, opts: RunOpts) -> ExitCode {
             area: widgets.area.clone(),
             menu_snapshot: MenuSnapshot::default(),
             menu: None,
-            pos: Some((x, y)),
-            saved_pos: Some((x, y)),
-            move_gen: 0,
+            track: PosTracker::new((x, y)),
+            rounded: widgets.composited,
         })
     });
 
@@ -191,6 +254,11 @@ pub fn run(start: StartMode, opts: RunOpts) -> ExitCode {
     // normal quit path (a signal handler itself can't touch GTK).
     let stop = Arc::new(AtomicBool::new(false));
     for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        // Registered first, so it only fires on the second signal (the flag is already set):
+        // a hung loop can still be killed with another Ctrl+C or `kill`.
+        if let Err(e) = signal_hook::flag::register_conditional_shutdown(sig, 1, stop.clone()) {
+            eprintln!("claude-usage-widget-gui: cannot watch signal {sig}: {e}");
+        }
         if let Err(e) = signal_hook::flag::register(sig, stop.clone()) {
             eprintln!("claude-usage-widget-gui: cannot watch signal {sig}: {e}");
         }
@@ -198,7 +266,10 @@ pub fn run(start: StartMode, opts: RunOpts) -> ExitCode {
     glib::timeout_add_local(Duration::from_millis(100), move || {
         if stop.load(Ordering::Relaxed) {
             quit();
-            return ControlFlow::Break;
+            // Keep trying until the quit has really started (it can be deferred).
+            if with_app(|a| a.ctl.quitting) == Some(true) {
+                return ControlFlow::Break;
+            }
         }
         ControlFlow::Continue
     });
@@ -227,7 +298,7 @@ pub fn paint(cr: &cairo::Context) {
         if let Ok(slot) = cell.try_borrow() {
             if let Some(a) = slot.as_ref() {
                 let view = a.ctl.view(chrono::Utc::now());
-                draw::paint(cr, &view, content_height(&view) as f64);
+                draw::paint(cr, &view, content_height(&view) as f64, a.rounded);
             }
         }
     });
@@ -303,31 +374,33 @@ fn begin_sign_in() {}
 /// disk once it has been still for a moment.
 pub fn on_configure(pos: (i32, i32)) {
     let Some(gen) = with_app(|a| {
-        if a.ctl.quitting || a.pos == Some(pos) {
+        if a.ctl.quitting {
             return None;
         }
-        a.pos = Some(pos);
-        a.move_gen += 1;
-        Some(a.move_gen)
+        a.track.configured(pos)
     })
     .flatten() else {
         return;
     };
     glib::timeout_add_local_once(SAVE_DELAY, move || {
         with_app(|a| {
-            if a.move_gen == gen {
-                a.save_position();
+            if let Some(p) = a.track.due(gen) {
+                a.write_position(p);
             }
         });
     });
 }
 
 impl App {
+    fn write_position(&mut self, p: (i32, i32)) {
+        self.ctl.settings.pos = Some(p);
+        self.ctl.save_settings();
+    }
+
+    /// Write the user's spot now, if it changed (at quit).
     fn save_position(&mut self) {
-        if self.pos.is_some() && self.pos != self.saved_pos {
-            self.ctl.settings.pos = self.pos;
-            self.ctl.save_settings();
-            self.saved_pos = self.pos;
+        if let Some(p) = self.track.flush() {
+            self.write_position(p);
         }
     }
 }
@@ -340,16 +413,72 @@ pub fn keep_on_screen() {
 /// Quit: hide, stop the fetch thread, save position and settings, leave the main loop.
 /// Safe to call more than once.
 pub fn quit() {
-    let proceed = with_app(|a| {
-        if a.ctl.quitting {
-            return false;
-        }
-        a.save_position();
-        a.window.hide();
-        a.ctl.prepare_quit() // stops the fetch thread (without waiting), saves settings
-    })
-    .unwrap_or(false);
+    // A failed borrow means a handler further up the stack is running (re-entrant call):
+    // try again from the main loop instead of dropping the request.
+    let Ok(proceed) = APP.with(|cell| {
+        let mut slot = cell.try_borrow_mut().map_err(|_| ())?;
+        Ok::<bool, ()>(match slot.as_mut() {
+            Some(a) if !a.ctl.quitting => {
+                a.save_position();
+                a.window.hide();
+                a.ctl.prepare_quit() // stops the fetch thread (without waiting), saves settings
+            }
+            _ => false,
+        })
+    }) else {
+        glib::idle_add_local_once(quit);
+        return;
+    };
     if proceed {
         gtk::main_quit();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drag_is_saved_once_it_settles() {
+        let mut t = PosTracker::new((10, 10));
+        let g1 = t.configured((20, 20)).expect("a user move arms a save");
+        let g2 = t.configured((30, 30)).expect("so does the next step of the drag");
+        assert_eq!(t.due(g1), None, "an older timer must not save mid-drag");
+        assert_eq!(t.due(g2), Some((30, 30)));
+        assert_eq!(t.due(g2), None, "nothing new to write");
+    }
+
+    #[test]
+    fn a_resize_is_not_a_move() {
+        let mut t = PosTracker::new((10, 10));
+        assert_eq!(t.configured((10, 10)), None);
+        assert_eq!(t.flush(), None);
+    }
+
+    #[test]
+    fn pulling_the_panel_back_onto_a_screen_does_not_replace_the_saved_spot() {
+        let mut t = PosTracker::new((1000, 100));
+        t.programmatic_move((548, 100)); // the monitor went away
+        assert_eq!(t.configured((548, 100)), None, "our own move arms no save");
+        assert_eq!(t.flush(), None, "and nothing is written at quit either");
+        assert_eq!(t.wanted, Some((1000, 100)));
+    }
+
+    #[test]
+    fn a_pending_save_survives_a_re_clamp_with_the_users_spot() {
+        let mut t = PosTracker::new((10, 10));
+        let g = t.configured((1000, 100)).unwrap(); // dragged, save pending
+        t.programmatic_move((548, 100));
+        t.configured((548, 100));
+        assert_eq!(t.due(g), Some((1000, 100)), "the user's spot is saved, not the clamped one");
+    }
+
+    #[test]
+    fn a_drag_after_a_re_clamp_is_saved() {
+        let mut t = PosTracker::new((1000, 100));
+        t.programmatic_move((548, 100));
+        t.configured((548, 100));
+        let g = t.configured((300, 200)).expect("a user move after the re-clamp arms a save");
+        assert_eq!(t.due(g), Some((300, 200)));
     }
 }

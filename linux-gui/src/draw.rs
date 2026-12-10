@@ -96,8 +96,9 @@ fn fill_rect(cr: &cairo::Context, c: Rgb, x: f64, y: f64, w: f64, h: f64) {
     let _ = cr.fill();
 }
 
-/// Paint the whole widget for `v`, `height` logical pixels tall.
-pub fn paint(cr: &cairo::Context, v: &ViewModel, height: f64) {
+/// Paint the whole widget for `v`, `height` logical pixels tall. `rounded` is false when
+/// there is no compositor to make the corners transparent: the panel is then a plain rectangle.
+pub fn paint(cr: &cairo::Context, v: &ViewModel, height: f64, rounded: bool) {
     let w = W as f64;
 
     // Start from a clear surface, then a rounded dark background: the window is
@@ -108,7 +109,7 @@ pub fn paint(cr: &cairo::Context, v: &ViewModel, height: f64) {
     let _ = cr.paint();
     cr.restore().ok();
     set_color(cr, layout::BG);
-    rounded_rect(cr, 0.0, 0.0, w, height, RADIUS);
+    rounded_rect(cr, 0.0, 0.0, w, height, if rounded { RADIUS } else { 0.0 });
     let _ = cr.fill();
 
     let (cl, ct, cw, ch) = close_rect();
@@ -211,7 +212,7 @@ mod tests {
         let view = build_view(&AppState::Data { limits, stale: false }, Utc::now());
         let h = content_height(&view);
         let (mut s, cr) = surface(h);
-        paint(&cr, &view, h as f64);
+        paint(&cr, &view, h as f64, true);
         drop(cr);
 
         // The middle of the filled part of the session bar (60% of 48 px) is the green level color.
@@ -225,5 +226,16 @@ mod tests {
 
         // Rounded corners stay transparent.
         assert_eq!(pixel(&mut s, 0, 0).3, 0);
+    }
+
+    #[test]
+    fn without_a_compositor_the_corners_are_square() {
+        let view = ViewModel::Message("x".into());
+        let h = content_height(&view);
+        let (mut s, cr) = surface(h);
+        paint(&cr, &view, h as f64, false);
+        drop(cr);
+        assert_eq!(pixel(&mut s, 0, 0), (layout::BG.0, layout::BG.1, layout::BG.2, 255));
+        assert_eq!(pixel(&mut s, W - 1, h - 1).3, 255);
     }
 }
