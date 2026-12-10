@@ -37,6 +37,14 @@ fn main() {
             eprintln!("claude-usage-widget: no terminal or display to show the widget in (try --tui in a terminal)");
             std::process::exit(2);
         }
+        Face::Console => {
+            use claude_usage_widget_linux::{store::LinuxStore, tui::app};
+            let opts = app::RunOpts { demo: args.demo, quit_after: args.quit_after, panic_after: args.panic_after };
+            std::process::exit(match app::run(Box::new(LinuxStore::new_default()), opts) {
+                c if c == std::process::ExitCode::SUCCESS => 0,
+                _ => 1,
+            });
+        }
         face => println!("{face:?}"),
     }
 }

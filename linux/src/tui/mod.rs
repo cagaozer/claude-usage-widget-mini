@@ -3,3 +3,6 @@
 
 pub mod place;
 pub mod render;
+pub mod app;
+pub mod menu;
+pub mod term;

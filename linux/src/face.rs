@@ -45,11 +45,12 @@ pub struct Args {
     pub sign_in: bool,
     pub sign_out: bool,
     pub quit_after: Option<f64>,
+    pub panic_after: Option<f64>,
     pub help: bool,
     pub version: bool,
 }
 
-/// Parse arguments (without the program name). `--demo` and `--quit-after` are debug-only.
+/// Parse arguments (without the program name). `--demo`, `--quit-after` and `--panic-after` are debug-only.
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut out = Args::default();
     let mut it = args.iter();
@@ -65,6 +66,10 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--quit-after" if cfg!(debug_assertions) => {
                 let v = it.next().ok_or("--quit-after needs a number of seconds")?;
                 out.quit_after = Some(v.parse().map_err(|_| format!("bad --quit-after value: {v}"))?);
+            }
+            "--panic-after" if cfg!(debug_assertions) => {
+                let v = it.next().ok_or("--panic-after needs a number of seconds")?;
+                out.panic_after = Some(v.parse().map_err(|_| format!("bad --panic-after value: {v}"))?);
             }
             other => return Err(format!("unknown argument: {other}")),
         }
