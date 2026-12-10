@@ -150,12 +150,13 @@ pub fn draw(f: &mut Frame, area: Rect, v: &ViewModel, g: Glyphs) {
         }
         ViewModel::Rows { rows, status, note } => {
             let stale = *status == Status::Stale;
+            let remain_w = remain_width(rows, inner.width, g);
             for (i, r) in rows.iter().enumerate() {
                 let y = inner.y + i as u16;
                 if y >= inner.bottom() {
                     return;
                 }
-                draw_row(f, inner, y, r, stale, g);
+                draw_row(f, inner, y, r, stale, g, remain_w);
             }
             if let Some(n) = note {
                 let y = inner.y + rows.len() as u16;
@@ -168,14 +169,26 @@ pub fn draw(f: &mut Frame, area: Rect, v: &ViewModel, g: Glyphs) {
     }
 }
 
-fn draw_row(f: &mut Frame, inner: Rect, y: u16, r: &Row, stale: bool, g: Glyphs) {
+/// Width of the countdown column, or 0 when it is dropped. Wide enough for the longest
+/// countdown (min 8); the bar gives up room first (down to MIN_BAR), then the column
+/// shrinks, then it goes.
+fn remain_width(rows: &[Row], inner_w: u16, g: Glyphs) -> u16 {
+    let avail = inner_w.saturating_sub(FIXED_WITH_REMAIN - REMAIN_W + MIN_BAR);
+    if avail < REMAIN_W {
+        return 0;
+    }
+    let want = rows.iter().map(|r| g.text(&r.remaining).chars().count() as u16).max().unwrap_or(0);
+    want.max(REMAIN_W).min(avail)
+}
+
+fn draw_row(f: &mut Frame, inner: Rect, y: u16, r: &Row, stale: bool, g: Glyphs, remain_w: u16) {
     let text_style = Style::new().fg(color(if stale { DIM } else { TEXT }));
     let dim_style = Style::new().fg(color(DIM));
     let bar_style = Style::new().fg(color(level_color(r.level, stale)));
     let track_style = dim_style;
 
-    let with_remain = inner.width >= FIXED_WITH_REMAIN + MIN_BAR;
-    let fixed = if with_remain { FIXED_WITH_REMAIN } else { FIXED_NO_REMAIN };
+    let with_remain = remain_w > 0;
+    let fixed = if with_remain { FIXED_WITH_REMAIN - REMAIN_W + remain_w } else { FIXED_NO_REMAIN };
     let bar_w = inner.width.saturating_sub(fixed);
 
     let right = inner.right();
@@ -199,7 +212,7 @@ fn draw_row(f: &mut Frame, inner: Rect, y: u16, r: &Row, stale: bool, g: Glyphs)
     put(x, &pct, PCT_W, text_style);
     x += PCT_W + 2;
     if with_remain {
-        put(x, &g.text(&r.remaining), REMAIN_W + 1, dim_style);
+        put(x, &g.text(&r.remaining), remain_w, dim_style);
     }
 }
 
@@ -338,6 +351,21 @@ mod tests {
         let l = lines(&b);
         assert!(l[1].contains("  -"), "{}", l[1]);
         assert!(l[2].contains("resetting"), "{}", l[2]);
+    }
+
+    #[test]
+    fn long_countdown_shown_in_full() {
+        let v = ViewModel::Rows {
+            rows: vec![row("Session", 39.0, "resetting…", Level::Green), row("Weekly", 48.0, "4d 6h", Level::Green)],
+            status: Status::Fresh,
+            note: None,
+        };
+        assert!(text(&render(&v, U, BOX_W, 4)).contains("resetting…"));
+        assert!(text(&render(&v, A, BOX_W, 4)).contains("resetting..."));
+        // Too narrow for the long text: no panic, countdown clipped or dropped.
+        for w in [20, 30, 34, 36, 40] {
+            render(&v, A, w, 4);
+        }
     }
 
     #[test]
