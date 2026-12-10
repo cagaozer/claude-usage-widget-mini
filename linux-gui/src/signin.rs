@@ -11,13 +11,13 @@
 //!   are never logged.
 
 use std::cell::RefCell;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gtk::glib::{self, ControlFlow};
 use gtk::prelude::*;
 use soup::Cookie;
 use usage_core::session::{session_from_cookies, Session, SIGN_IN_HINT};
-use webkit2gtk::{CookieManagerExt, WebContext, WebContextExt, WebView, WebViewExt};
+use webkit2gtk::{CookieManagerExt, LoadEvent, WebContext, WebContextExt, WebView, WebViewExt};
 
 const LOGIN_URL: &str = "https://claude.ai/login";
 const WIDTH: i32 = 480;
@@ -30,13 +30,51 @@ type OnDone = Box<dyn FnOnce(Option<Session>)>;
 struct State {
     window: gtk::Window,
     web: WebView,
-    popup: Option<(gtk::Window, WebView)>,
+    /// Pop-ups, oldest first. Usually one; a pop-up that opens another keeps its opener.
+    popups: Vec<(gtk::Window, WebView)>,
     timer: Option<glib::SourceId>,
-    /// A cookie read is in flight; the next tick skips instead of piling up another.
-    polling: bool,
+    /// Whether a cookie read is in flight (see `PollGuard`).
+    poll: PollGuard,
     on_done: Option<OnDone>,
     /// Set by the first `finish`; later ones (window close during teardown) are ignored.
     finished: bool,
+}
+
+/// How long a cookie read may stay unanswered before it is given up and a new one started.
+const POLL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Keeps cookie reads from overlapping, without letting a lost answer (the web process
+/// died) block polling for good.
+#[derive(Debug, Default)]
+struct PollGuard {
+    started: Option<Instant>,
+}
+
+impl PollGuard {
+    /// May a read start at `now`? False while one is in flight and not yet timed out.
+    fn try_start(&mut self, now: Instant) -> bool {
+        if self.started.is_some_and(|t| now.duration_since(t) < POLL_TIMEOUT) {
+            return false;
+        }
+        self.started = Some(now);
+        true
+    }
+
+    /// The read answered (or its web process is gone).
+    fn done(&mut self) {
+        self.started = None;
+    }
+}
+
+/// What a loaded page is called in debug logs: scheme and host only, never path or query.
+fn loaded_label(uri: &str) -> String {
+    if let Some(rest) = uri.strip_prefix("about:") {
+        return format!("about:{}", rest.split(['?', '#']).next().unwrap_or_default());
+    }
+    match uri.split_once("://") {
+        Some((scheme, rest)) => format!("{scheme}://{}", rest.split(['/', '?', '#']).next().unwrap_or_default()),
+        None => uri.split(':').next().unwrap_or_default().to_string(),
+    }
 }
 
 thread_local! {
@@ -109,6 +147,17 @@ pub fn open(on_done: OnDone) {
     window.add(&column);
 
     web.connect_create(|web, _action| Some(create_popup(web).upcast()));
+    // Debug builds only: say which page loaded (host only), so tests can tell the URL override worked.
+    web.connect_load_changed(|web, ev| {
+        if cfg!(debug_assertions) && ev == LoadEvent::Finished {
+            eprintln!("[signin] loaded {}", loaded_label(web.uri().as_deref().unwrap_or("")));
+        }
+    });
+    // A dead web process never answers a pending cookie read: forget it and show the page again.
+    web.connect_web_process_terminated(|web, _| {
+        with_state(|s| s.poll.done());
+        web.reload();
+    });
     window.connect_delete_event(|_, _| {
         // Closing the window cancels. During teardown the state is already gone: let it close.
         match with_state(|_| ()) {
@@ -123,59 +172,69 @@ pub fn open(on_done: OnDone) {
     web.load_uri(login_url());
     let timer = glib::timeout_add_local(Duration::from_secs(1), poll_cookies);
     STATE.with(|cell| {
-        *cell.borrow_mut() = Some(State { window: window.clone(), web, popup: None, timer: Some(timer), polling: false, on_done: Some(on_done), finished: false })
+        *cell.borrow_mut() = Some(State { window: window.clone(), web, popups: Vec::new(), timer: Some(timer), poll: PollGuard::default(), on_done: Some(on_done), finished: false })
     });
     window.show_all();
     window.present();
 }
 
-/// The page called `window.open` (Continue with Google, Apple, SSO): host it in one
-/// related view in its own window, so it shares the session and can talk to its opener.
+/// The page called `window.open` (Continue with Google, Apple, SSO): host it in a view
+/// related to the one that asked, in its own window, so it shares the session and can
+/// talk to its opener. The new view is made before any old pop-up is closed, so a
+/// pop-up that opens another one does not destroy its own opener. A request from the
+/// sign-in page itself replaces earlier pop-ups (one at a time); a chained request
+/// keeps its opener open.
 fn create_popup(opener: &WebView) -> WebView {
-    close_popup();
     let web = WebView::with_related_view(opener);
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.set_title("Sign in");
     window.set_default_size(WIDTH, 640);
-    window.set_position(gtk::WindowPosition::Center);
+    window.set_position(gtk::WindowPosition::CenterOnParent);
+    // Never behind the sign-in window.
+    if let Some(main) = with_state(|s| s.window.clone()) {
+        window.set_transient_for(Some(&main));
+    }
     window.add(&web);
     // Shown once the page has decided its size and content.
     let w = window.clone();
     web.connect_ready_to_show(move |_| w.show_all());
     // The pop-up calls `window.close()` after handing back the result.
-    web.connect_close(|_| close_popup());
-    // The user closing the pop-up only forgets it; signing in goes on.
+    let w = window.clone();
+    web.connect_close(move |_| w.close());
+    // The user closing a pop-up only forgets it; signing in goes on.
     window.connect_destroy(|w| {
-        with_state(|s| {
-            if s.popup.as_ref().is_some_and(|(p, _)| p == w) {
-                s.popup = None;
-            }
-        });
+        with_state(|s| s.popups.retain(|(p, _)| p != w));
     });
-    with_state(|s| s.popup = Some((window, web.clone())));
-    web
-}
-
-fn close_popup() {
-    if let Some((window, _web)) = with_state(|s| s.popup.take()).flatten() {
-        window.close();
+    let old = with_state(|s| {
+        let from_main = &s.web == opener;
+        let old = if from_main { std::mem::take(&mut s.popups) } else { Vec::new() };
+        s.popups.push((window, web.clone()));
+        old
+    })
+    .unwrap_or_default();
+    for (w, _) in old {
+        w.close();
     }
+    web
 }
 
 /// Read the cookie jar once a second, skipping a tick if the last read is still running.
 fn poll_cookies() -> ControlFlow {
     let Some(Some(cm)) = with_state(|s| {
-        if s.polling || s.finished {
+        if s.finished || !s.poll.try_start(Instant::now()) {
             None
         } else {
-            s.polling = true;
-            s.web.context().and_then(|c| c.cookie_manager())
+            let cm = s.web.context().and_then(|c| c.cookie_manager());
+            if cm.is_none() {
+                s.poll.done(); // nothing to read from; try again next tick
+            }
+            cm
         }
     }) else {
         return if is_open() { ControlFlow::Continue } else { ControlFlow::Break };
     };
     cm.cookies("https://claude.ai", None::<&gtk::gio::Cancellable>, |res| {
-        with_state(|s| s.polling = false);
+        with_state(|s| s.poll.done());
         if let Some(session) = res.ok().and_then(|c| session_from_soup(&c)) {
             finish(Some(session));
         }
@@ -202,7 +261,7 @@ fn teardown() -> Option<OnDone> {
     if let Some(t) = state.timer.take() {
         t.remove();
     }
-    if let Some((window, web)) = &state.popup {
+    for (window, web) in &state.popups {
         web.stop_loading();
         window.close();
     }
@@ -231,6 +290,46 @@ pub fn session_from_soup(cookies: &[Cookie]) -> Option<Session> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cookie(name: &str, value: &str, domain: &str) -> Cookie {
+        Cookie::new(name, value, domain, "/", -1)
+    }
+
+    #[test]
+    fn lookalike_domains_are_not_ours() {
+        for d in ["claude.ai.evil.com", "evil-claude.ai", ".evil-claude.ai", "notclaude.ai"] {
+            assert!(session_from_soup(&[cookie("sessionKey", "sk", d)]).is_none(), "{d}");
+        }
+    }
+
+    #[test]
+    fn host_only_and_subdomain_cookies_count() {
+        assert!(session_from_soup(&[cookie("sessionKey", "sk", "claude.ai")]).is_some());
+        assert!(session_from_soup(&[cookie("sessionKey", "sk", "api.claude.ai")]).is_some());
+    }
+
+    #[test]
+    fn an_empty_value_is_no_session() {
+        assert!(session_from_soup(&[cookie("sessionKey", "", ".claude.ai")]).is_none());
+    }
+
+    #[test]
+    fn poll_guard_blocks_overlap_but_not_forever() {
+        let t0 = Instant::now();
+        let mut g = PollGuard::default();
+        assert!(g.try_start(t0));
+        assert!(!g.try_start(t0 + Duration::from_secs(1)), "one read at a time");
+        assert!(g.try_start(t0 + POLL_TIMEOUT), "a lost answer is abandoned");
+        g.done();
+        assert!(g.try_start(t0 + POLL_TIMEOUT), "answered: free again");
+    }
+
+    #[test]
+    fn loaded_label_hides_path_and_query() {
+        assert_eq!(loaded_label("about:blank"), "about:blank");
+        assert_eq!(loaded_label("https://claude.ai/login?code=secret#x"), "https://claude.ai");
+        assert_eq!(loaded_label("data:text/html,hi"), "data");
+    }
 
     #[test]
     fn cookies_to_session() {

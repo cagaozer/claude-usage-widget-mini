@@ -207,7 +207,23 @@ mod linux {
 
         // The sign-in window opens on a local page (never claude.ai), stores nothing, and
         // quits cleanly. Needs a titled window on the X server, so only with xwininfo.
-        let mut child = env.launch(&["--signin-smoke", "--signin-url", "about:blank", "--quit-after", "3"]);
+        let mut child = Command::new(BIN)
+            .args(["--signin-smoke", "--signin-url", "about:blank", "--quit-after", "3"])
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("DISPLAY", &env.xvfb.display)
+            .env("HOME", env.home.path())
+            .env("XDG_CONFIG_HOME", env.home.path().join("config"))
+            .env("XDG_DATA_HOME", env.home.path().join("data"))
+            .env("XDG_CACHE_HOME", env.home.path().join("cache"))
+            .env("XDG_RUNTIME_DIR", env.home.path().join("run"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start the desktop binary");
+        let err = child.stderr.take().unwrap();
+        let reader = std::thread::spawn(move || BufReader::new(err).lines().map_while(Result::ok).collect::<Vec<_>>());
         if have_xwininfo {
             let start = Instant::now();
             let mut seen = false;
@@ -221,6 +237,29 @@ mod linux {
         let status = wait_within(&mut child, Duration::from_secs(8)).expect("sign-in smoke did not exit");
         assert!(status.success(), "sign-in smoke exited with {status}");
         no_session_file(&env.config_dir());
+        let lines = reader.join().unwrap();
+        assert!(lines.iter().any(|l| l == "[signin] loaded about:blank"), "the URL override did not load: {lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("claude.ai")), "claude.ai was contacted: {lines:?}");
+        // Nothing WebKit keeps on disk: no cookie, storage or cache files (the GL shader
+        // cache, dconf and the like are not WebKit's).
+        let mut stray = Vec::new();
+        fn walk(dir: &Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let p = e.path();
+                let name = p.to_string_lossy().to_lowercase();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if ["webkit", "cookie", "localstorage", "indexeddb", "hsts", "cache"].iter().any(|k| name.contains(k))
+                    && !["mesa", "shader", "dconf", "ibus", "fontconfig", "gstreamer"].iter().any(|k| name.contains(k))
+                {
+                    out.push(name);
+                }
+            }
+        }
+        for sub in ["data", "cache", "config"] {
+            walk(&env.home.path().join(sub), &mut stray);
+        }
+        assert!(stray.is_empty(), "WebKit left files behind: {stray:?}");
         println!("ok: sign-in smoke opens a window and quits");
     }
 }
