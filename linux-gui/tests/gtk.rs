@@ -62,13 +62,19 @@ mod linux {
         }
 
         fn launch(&self, extra: &[&str]) -> Child {
+            self.launch_with(extra, &self.home.path().join("config"), self.home.path())
+        }
+
+        /// Like `launch`, with the config home and the working directory chosen.
+        fn launch_with(&self, extra: &[&str], config_home: &Path, cwd: &Path) -> Child {
             Command::new(BIN)
                 .args(extra)
+                .current_dir(cwd)
                 .env_clear()
                 .env("PATH", std::env::var_os("PATH").unwrap_or_default())
                 .env("DISPLAY", &self.xvfb.display)
                 .env("HOME", self.home.path())
-                .env("XDG_CONFIG_HOME", self.home.path().join("config"))
+                .env("XDG_CONFIG_HOME", config_home)
                 .env("XDG_DATA_HOME", self.home.path().join("data"))
                 .env("XDG_CACHE_HOME", self.home.path().join("cache"))
                 .env("XDG_RUNTIME_DIR", self.home.path().join("run"))
@@ -154,6 +160,26 @@ mod linux {
         assert!(status.success());
         no_session_file(&env.config_dir());
         println!("ok: single instance");
+
+        // With no usable config directory (a read-only config home) the widget still starts,
+        // with defaults, and quits cleanly; nothing lands in its working directory.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let ro = env.home.path().join("ro");
+            std::fs::create_dir(&ro).unwrap();
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o500)).unwrap();
+            let cwd = tempfile::tempdir().unwrap();
+            let mut child = env.launch_with(&["--demo", "--quit-after", "3"], &ro, cwd.path());
+            if have_xwininfo {
+                wait_for_widget(&env.xvfb.display).expect("no widget window with a read-only config home");
+            }
+            let status = wait_within(&mut child, Duration::from_secs(6)).expect("read-only config home: no exit within 6 s");
+            assert!(status.success(), "read-only config home: exited with {status}");
+            assert_eq!(std::fs::read_dir(&ro).unwrap().count(), 0, "something was created in the read-only directory");
+            assert_eq!(std::fs::read_dir(cwd.path()).unwrap().count(), 0, "something was written to the working directory");
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o700)).unwrap();
+            println!("ok: runs with a read-only config home");
+        }
 
         // The saved position is restored; one that is off every screen comes back onto
         // the screen (and stays saved, for when the monitor returns).

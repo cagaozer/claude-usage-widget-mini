@@ -49,8 +49,6 @@ pub fn restore() {
     }
 }
 
-/// Restore the terminal before the previous panic hook prints, so the message lands on
-/// the normal screen in cooked mode instead of being swallowed or garbled.
 /// Exit status when the terminal went away underneath us.
 pub const EXIT_TERMINAL_LOST: i32 = 129;
 

@@ -94,7 +94,7 @@ impl Glyphs {
     }
 
     /// Shared copy uses "…" and "—"; plain ASCII terminals get "..." and "-"; anything else non-ASCII becomes "?".
-    fn text(self, s: &str) -> String {
+    pub(crate) fn text(self, s: &str) -> String {
         if self.unicode {
             s.to_string()
         } else {

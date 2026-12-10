@@ -17,7 +17,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
-use usage_core::session::Session;
+use usage_core::session::{Session, SessionStore};
 use usage_core::source::{FetchError, HttpSource, UsageSource};
 
 use super::render::Glyphs;
@@ -25,6 +25,8 @@ use super::render::Glyphs;
 const WRONG_KEY: &str = "That key wasn't accepted — copy it again";
 const NO_CONNECTION: &str = "Couldn't reach claude.ai — check your connection";
 const CHECKING: &str = "Checking…";
+/// Shown (and waited on) when a checked key could not be stored.
+const NOT_SAVED: &str = "Signed in for this session only — the keyring is locked, so the key wasn't saved.";
 
 /// How long to wait for input before looking at signals and the running check.
 const TICK: Duration = Duration::from_millis(100);
@@ -79,6 +81,8 @@ enum Step {
     /// Quit the whole program (Ctrl+C).
     Quit,
     Submit(String),
+    /// Enter on the "not saved" notice: carry on with the key for this run.
+    Continue,
 }
 
 /// Never prints the key (a failing assert must not either).
@@ -89,6 +93,7 @@ impl std::fmt::Debug for Step {
             Step::Cancel => f.write_str("Cancel"),
             Step::Quit => f.write_str("Quit"),
             Step::Submit(_) => f.write_str("Submit(<redacted>)"),
+            Step::Continue => f.write_str("Continue"),
         }
     }
 }
@@ -100,6 +105,8 @@ struct Screen {
     input: String,
     message: Option<String>,
     checking: bool,
+    /// The key was accepted but could not be stored; the notice waits for Enter.
+    unsaved: bool,
 }
 
 impl Screen {
@@ -109,6 +116,9 @@ impl Screen {
         }
         if self.checking {
             return Step::Stay; // Esc during the check simply waits
+        }
+        if self.unsaved {
+            return if k.code == KeyCode::Enter { Step::Continue } else { Step::Stay };
         }
         match k.code {
             KeyCode::Esc => Step::Cancel,
@@ -138,7 +148,7 @@ impl Screen {
     }
 
     fn on_paste(&mut self, text: &str) {
-        if !self.checking {
+        if !self.checking && !self.unsaved {
             self.input.push_str(text);
         }
     }
@@ -161,6 +171,15 @@ impl Screen {
         // Bullets only, as many as fit on the line (a key is long; one bullet per character).
         let shown = self.input.chars().count().min(width.saturating_sub(6).max(1));
         let dim = Style::default().add_modifier(Modifier::DIM);
+        if self.unsaved {
+            let lines = vec![
+                Line::styled("Sign in to Claude", Style::default().add_modifier(Modifier::BOLD)),
+                Line::raw(glyphs.text(NOT_SAVED)),
+                Line::styled("Enter to continue", dim),
+            ];
+            f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), f.area());
+            return;
+        }
         let mut lines = vec![
             Line::styled("Sign in to Claude", Style::default().add_modifier(Modifier::BOLD)),
             Line::raw("1. In a browser where you're signed in, open claude.ai"),
@@ -196,22 +215,35 @@ impl Drop for PasteMode {
     }
 }
 
+/// Store a checked key. If that fails the key is still good for this run, so the screen
+/// shows a notice and waits for Enter (and the caller keeps the session). True if stored.
+fn save_checked(store: &dyn SessionStore, session: &Session, screen: &mut Screen) -> bool {
+    if store.save(session).is_ok() {
+        return true;
+    }
+    screen.unsaved = true;
+    false
+}
+
 /// Run the paste screen on the (already prepared) terminal. `Some(session)` once a key was
-/// checked and accepted; `None` on Esc, or when `stop` was raised (a signal or Ctrl+C), in
-/// which case the caller's loop notices `stop` and leaves.
-pub fn run_screen<B: Backend>(term: &mut Terminal<B>, stop: &AtomicBool) -> Option<Session> {
-    run_screen_with(term, stop, &|s| Box::new(HttpSource::new(s)))
+/// checked, accepted and saved to `store` (or, if saving failed, after the notice was
+/// acknowledged: the key then lives for this run only); `None` on Esc, or when `stop` was
+/// raised (a signal or Ctrl+C), in which case the caller's loop notices `stop` and leaves.
+pub fn run_screen<B: Backend>(term: &mut Terminal<B>, stop: &AtomicBool, store: &dyn SessionStore) -> Option<Session> {
+    run_screen_with(term, stop, store, &|s| Box::new(HttpSource::new(s)))
 }
 
 fn run_screen_with<B: Backend>(
     term: &mut Terminal<B>,
     stop: &AtomicBool,
+    store: &dyn SessionStore,
     make_source: &dyn Fn(Session) -> Box<dyn UsageSource>,
 ) -> Option<Session> {
     let _paste = PasteMode::on();
     let glyphs = Glyphs::detect();
     let mut screen = Screen::default();
     let mut pending: Option<(mpsc::Receiver<Result<(), String>>, String)> = None;
+    let mut held: Option<Session> = None;
     let mut dirty = true;
     let _ = term.clear();
     loop {
@@ -229,7 +261,11 @@ fn run_screen_with<B: Backend>(
                     pending = None;
                     dirty = true;
                     if screen.checked(result) {
-                        return Some(Session { session_key: key, last_active_org: None });
+                        let session = Session { session_key: key, last_active_org: None };
+                        if save_checked(store, &session, &mut screen) {
+                            return Some(session);
+                        }
+                        held = Some(session);
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -255,6 +291,7 @@ fn run_screen_with<B: Backend>(
                 match screen.on_key(k) {
                     Step::Stay => {}
                     Step::Cancel => return None,
+                    Step::Continue => return held.take(),
                     Step::Quit => {
                         stop.store(true, Ordering::Relaxed);
                         return None;
@@ -388,5 +425,45 @@ mod tests {
         assert_eq!(s.on_key(key(KeyCode::Esc)), Step::Cancel);
         assert_eq!(s.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)), Step::Quit);
         assert!(s.checked(Ok(())));
+    }
+
+    struct SaveResult(Result<(), ()>);
+    impl SessionStore for SaveResult {
+        fn load(&self) -> Option<Session> {
+            None
+        }
+        fn save(&self, _: &Session) -> io::Result<()> {
+            self.0.map_err(|()| io::Error::other("locked"))
+        }
+        fn clear(&self) {}
+    }
+
+    fn session() -> Session {
+        Session { session_key: "sk-ant-SECRET".into(), last_active_org: None }
+    }
+
+    #[test]
+    fn a_saved_key_goes_straight_through() {
+        let mut s = Screen::default();
+        assert!(save_checked(&SaveResult(Ok(())), &session(), &mut s));
+        assert!(!s.unsaved);
+    }
+
+    #[test]
+    fn a_key_that_could_not_be_saved_is_said_so_and_continues_on_enter() {
+        let mut s = Screen::default();
+        s.on_paste("abc");
+        assert!(!save_checked(&SaveResult(Err(())), &session(), &mut s));
+        assert!(s.unsaved);
+        let out = rendered(&s, 110, 10);
+        assert!(out.contains("Signed in for this session only — the keyring is locked, so the key wasn't saved."), "{out}");
+        assert!(out.contains("Enter to continue") && !out.contains("SECRET"));
+        // Typing and Esc do nothing; Enter continues; Ctrl+C still quits.
+        assert_eq!(s.on_key(key(KeyCode::Char('x'))), Step::Stay);
+        assert_eq!(s.on_key(key(KeyCode::Esc)), Step::Stay);
+        s.on_paste("more");
+        assert_eq!(s.input, "abc");
+        assert_eq!(s.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)), Step::Quit);
+        assert_eq!(s.on_key(key(KeyCode::Enter)), Step::Continue);
     }
 }

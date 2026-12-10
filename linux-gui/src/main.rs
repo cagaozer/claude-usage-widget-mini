@@ -39,13 +39,15 @@ fn main() -> std::process::ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let Some(dir) = paths::config_dir() else {
-        eprintln!("claude-usage-widget-gui: cannot create the settings folder under ~/.config");
-        return ExitCode::FAILURE;
-    };
+    // Without a usable config directory (no HOME, a read-only config home) the widget still
+    // runs: settings are the defaults and are not saved.
+    let dir = paths::config_dir_or_default();
     // One widget per user; a second launch exits quietly. The lock lives as long as `_lock`.
-    let Some(_lock) = usage_core::instance::lock_single_instance(&dir) else {
-        return ExitCode::SUCCESS;
+    // If the lock file can't be opened at all, run without one rather than not at all.
+    let _lock = match paths::lock_instance(&dir) {
+        paths::Instance::Held(f) => Some(f),
+        paths::Instance::Other => return ExitCode::SUCCESS,
+        paths::Instance::Unavailable => None,
     };
 
     // Run through XWayland when there is one: only X11 windows can stay on top and keep

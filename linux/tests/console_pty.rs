@@ -23,9 +23,27 @@ struct Run {
     _stdin: std::process::ChildStdin,
 }
 
+/// Where the console is told to keep its settings.
+#[derive(Clone, Copy, PartialEq)]
+enum Cfg {
+    /// A private, writable `XDG_CONFIG_HOME`.
+    Normal,
+    /// Nothing set at all: no `HOME`, no `XDG_*` (`env -i` with only what a terminal needs).
+    NoHome,
+    /// `XDG_CONFIG_HOME` is a directory nothing can be created in.
+    ReadOnly,
+}
+
 impl Run {
     fn start(extra: &str) -> Run {
+        Run::start_with(extra, Cfg::Normal)
+    }
+
+    fn start_with(extra: &str, cfg: Cfg) -> Run {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
+        // The working directory the console runs in: it must stay empty.
+        std::fs::create_dir(dir.path().join("cwd")).unwrap();
         let pid_file = dir.path().join("pid");
         let bin = env!("CARGO_BIN_EXE_claude-usage-widget");
         // The pty has no size until told. The shell notes the terminal settings, runs the
@@ -34,12 +52,26 @@ impl Run {
         let d = dir.path().display();
         let cmd = format!(
             "stty cols 100 rows 30; stty -g > '{d}/before'; '{bin}' --tui --demo {extra} <&0 & \
-             echo $! > '{pid}'; wait $!; stty -g > '{d}/after'",
+             echo $! > '{pid}'; wait $!; echo $? > '{d}/code'; stty -g > '{d}/after'",
             pid = pid_file.display()
         );
-        let mut child = Command::new("script")
-            .args(["-qfec", &cmd, "/dev/null"])
-            .env("XDG_CONFIG_HOME", dir.path().join("cfg"))
+        let mut script = Command::new("script");
+        script.args(["-qfec", &cmd, "/dev/null"]).current_dir(dir.path().join("cwd"));
+        match cfg {
+            Cfg::Normal => {
+                script.env("XDG_CONFIG_HOME", dir.path().join("cfg"));
+            }
+            Cfg::NoHome => {
+                script.env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default());
+            }
+            Cfg::ReadOnly => {
+                let ro = dir.path().join("ro");
+                std::fs::create_dir(&ro).unwrap();
+                std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o500)).unwrap();
+                script.env("XDG_CONFIG_HOME", &ro).env("HOME", &ro);
+            }
+        }
+        let mut child = script
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .env("LANG", "C.UTF-8")
             .env("TERM", "xterm-256color")
@@ -87,6 +119,17 @@ impl Run {
         }
     }
 
+    /// The console's own exit status, as the shell saw it.
+    fn exit_code(&self) -> i32 {
+        std::fs::read_to_string(self.dir.path().join("code")).unwrap_or_default().trim().parse().unwrap_or(-1)
+    }
+
+    /// Nothing was written to the directory the console ran in.
+    fn assert_cwd_untouched(&self) {
+        let left: Vec<_> = std::fs::read_dir(self.dir.path().join("cwd")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert!(left.is_empty(), "the console wrote into its working directory: {left:?}");
+    }
+
     /// The terminal settings before and after the binary ran must be identical.
     fn assert_terminal_settings_unchanged(&self) {
         let read = |n: &str| std::fs::read_to_string(self.dir.path().join(n)).unwrap_or_default();
@@ -98,6 +141,9 @@ impl Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
+        // The read-only directory must be removable again.
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(self.dir.path().join("ro"), std::fs::Permissions::from_mode(0o700));
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -142,6 +188,39 @@ fn quit_key_restores_terminal() {
     run.wait_exit(3);
     assert_restored_at_end(&run.text());
     run.assert_terminal_settings_unchanged();
+}
+
+/// Review Focus 5: with nowhere to keep settings the console still runs, with defaults.
+fn runs_without_a_config_directory(cfg: Cfg) {
+    let mut run = Run::start_with("", cfg);
+    run.wait_for("the box", |t| t.contains("Claude usage"));
+    use std::io::Write;
+    run._stdin.write_all(b"q").unwrap();
+    run.wait_exit(3);
+    assert_eq!(run.exit_code(), 0, "output: {:?}", run.text());
+    assert_restored_at_end(&run.text());
+    run.assert_terminal_settings_unchanged();
+    run.assert_cwd_untouched();
+}
+
+#[test]
+fn runs_with_no_home_at_all() {
+    runs_without_a_config_directory(Cfg::NoHome);
+}
+
+#[test]
+fn runs_with_a_read_only_config_home() {
+    runs_without_a_config_directory(Cfg::ReadOnly);
+}
+
+#[test]
+fn quit_key_exits_zero() {
+    let mut run = Run::start("");
+    run.wait_for("the box", |t| t.contains("Claude usage"));
+    use std::io::Write;
+    run._stdin.write_all(b"q").unwrap();
+    run.wait_exit(3);
+    assert_eq!(run.exit_code(), 0);
 }
 
 #[test]

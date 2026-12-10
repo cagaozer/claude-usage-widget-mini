@@ -32,9 +32,14 @@ fn main() {
             eprintln!("claude-usage-widget: --sign-in and --sign-out cannot be used together");
             std::process::exit(2);
         }
-        use usage_core::session::SessionStore;
-        claude_usage_widget_linux::store::LinuxStore::new_default().clear();
-        println!("Signed out.");
+        // Signing out must not claim more than happened: a locked keyring keeps its copy.
+        match claude_usage_widget_linux::store::LinuxStore::new_default().try_clear() {
+            Ok(()) => println!("Signed out."),
+            Err(e) => {
+                eprintln!("claude-usage-widget: {}", sign_out_failure(&e));
+                std::process::exit(1);
+            }
+        }
         return;
     }
 
@@ -57,12 +62,22 @@ fn main() {
         Face::Console => {
             use claude_usage_widget_linux::{store::LinuxStore, tui::app};
             let opts = app::RunOpts { demo: args.demo, sign_in: args.sign_in, quit_after: args.quit_after, panic_after: args.panic_after };
-            std::process::exit(match app::run(Box::new(LinuxStore::new_default()), opts) {
+            std::process::exit(match app::run(&|| Box::new(LinuxStore::new_default()), opts) {
                 c if c == std::process::ExitCode::SUCCESS => 0,
                 _ => 1,
             });
         }
         Face::Desktop => launch_desktop(gui.expect("Desktop implies a GUI binary"), &argv, args.flags.gui && env.tty),
+    }
+}
+
+/// What to tell the user when `--sign-out` could not remove everything.
+#[cfg(target_os = "linux")]
+fn sign_out_failure(e: &claude_usage_widget_linux::store::SecretError) -> String {
+    use claude_usage_widget_linux::store::SecretError;
+    match e {
+        SecretError::Denied => "Signed out here, but the keyring is locked — unlock it and run --sign-out again to remove the saved key.".into(),
+        e => format!("Signed out here, but the saved key could not be removed ({e}) — run --sign-out again once that is fixed."),
     }
 }
 
@@ -102,3 +117,17 @@ fn launch_desktop(gui: std::path::PathBuf, argv: &[String], detach: bool) -> ! {
 
 #[cfg(not(target_os = "linux"))]
 fn main() {}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use claude_usage_widget_linux::store::SecretError;
+
+    #[test]
+    fn a_locked_keyring_is_not_reported_as_signed_out() {
+        let m = sign_out_failure(&SecretError::Denied);
+        assert!(m.contains("keyring is locked") && m.contains("run --sign-out again"), "{m}");
+        let m = sign_out_failure(&SecretError::Other("boom".into()));
+        assert!(m.contains("boom") && m.contains("could not be removed"), "{m}");
+    }
+}

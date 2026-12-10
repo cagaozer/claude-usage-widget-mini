@@ -50,6 +50,8 @@ struct Drag {
 
 struct App {
     ctl: Controller,
+    /// The loop's own handle on the session store (see `run`).
+    store: Box<dyn SessionStore>,
     glyphs: Glyphs,
     menu: Option<ConsoleMenu>,
     drag: Option<Drag>,
@@ -62,14 +64,33 @@ struct App {
     want_sign_in: bool,
 }
 
-pub fn run(store: Box<dyn SessionStore>, opts: RunOpts) -> ExitCode {
+/// Run the console face. `make_store` hands out a handle to the session store; the
+/// controller gets one and the loop keeps another (it saves a fresh sign-in itself, to
+/// find out whether that worked, and looks for a session the desktop may have saved).
+pub fn run(make_store: &dyn Fn() -> Box<dyn SessionStore>, opts: RunOpts) -> ExitCode {
     if !io::stdout().is_terminal() {
         eprintln!("claude-usage-widget: the console face needs a terminal (stdout is not one)");
         return ExitCode::FAILURE;
     }
-    let Some(dir) = crate::paths::tui_dir() else {
-        eprintln!("claude-usage-widget: cannot create the settings folder under ~/.config");
-        return ExitCode::FAILURE;
+    // No usable config directory (no HOME, read-only config home): defaults, not saved.
+    let dir = crate::paths::tui_dir_or_default();
+
+    let (tx, rx) = mpsc::channel::<(u64, Event)>();
+    let tx = Mutex::new(tx);
+    let sink: Sink = Arc::new(move |gen, ev| {
+        if let Ok(tx) = tx.lock() {
+            let _ = tx.send((gen, ev));
+        }
+    });
+
+    // The stored session is read first, before the terminal is taken over and before the
+    // signal flags exist: a keyring that wants to ask something and never gets an answer
+    // can still be ended with Ctrl+C (the default action), which is safe because the
+    // terminal has not been touched yet.
+    let (ctl, store) = if opts.demo {
+        (start_controller(dir, Box::new(DemoStore), sink, true), Box::new(DemoStore) as Box<dyn SessionStore>)
+    } else {
+        (start_controller(dir, make_store(), sink, false), make_store())
     };
 
     // SIGTERM/SIGINT/SIGHUP only set a flag; the loop notices within one tick and leaves
@@ -81,16 +102,6 @@ pub fn run(store: Box<dyn SessionStore>, opts: RunOpts) -> ExitCode {
         }
     }
 
-    let (tx, rx) = mpsc::channel::<(u64, Event)>();
-    let tx = Mutex::new(tx);
-    let sink: Sink = Arc::new(move |gen, ev| {
-        if let Ok(tx) = tx.lock() {
-            let _ = tx.send((gen, ev));
-        }
-    });
-
-    let ctl = start_controller(dir, store, sink, opts.demo);
-
     install_panic_hook();
     let guard = match TerminalGuard::enter() {
         Ok(g) => g,
@@ -100,7 +111,7 @@ pub fn run(store: Box<dyn SessionStore>, opts: RunOpts) -> ExitCode {
         }
     };
     spawn_watchdog();
-    let result = event_loop(ctl, &rx, &stop, opts);
+    let result = event_loop(ctl, store, &rx, &stop, opts);
     drop(guard);
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -153,10 +164,17 @@ fn after(secs: Option<f64>, start: Instant) -> Option<Instant> {
     secs.filter(|s| s.is_finite() && *s >= 0.0).map(|s| start + Duration::from_secs_f64(s))
 }
 
-fn event_loop(ctl: Controller, rx: &mpsc::Receiver<(u64, Event)>, stop: &AtomicBool, opts: RunOpts) -> io::Result<()> {
+fn event_loop(
+    ctl: Controller,
+    store: Box<dyn SessionStore>,
+    rx: &mpsc::Receiver<(u64, Event)>,
+    stop: &AtomicBool,
+    opts: RunOpts,
+) -> io::Result<()> {
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let mut app = App {
         ctl,
+        store,
         glyphs: Glyphs::detect(),
         menu: None,
         drag: None,
@@ -183,8 +201,10 @@ fn event_loop(ctl: Controller, rx: &mpsc::Receiver<(u64, Event)>, stop: &AtomicB
             panic!("--panic-after: deliberate panic to test terminal restore");
         }
         if std::mem::take(&mut app.want_sign_in) {
-            if let Some(session) = signin::run_screen(&mut terminal, stop) {
-                app.ctl.signed_in(session);
+            // The screen saves a checked key itself (and says so if it can't); the session
+            // is used for this run either way.
+            if let Some(session) = signin::run_screen(&mut terminal, stop, &*app.store) {
+                app.ctl.start_with_session(session);
             }
             terminal.clear()?; // the box is drawn over a clean screen again
             dirty = true;
@@ -321,8 +341,24 @@ impl App {
         }
     }
 
+    /// `s` or the menu's sign-in line. When signed out, first look in the store: the
+    /// desktop widget may have signed in since this one started. Otherwise ask for a key.
     fn begin_sign_in(&mut self) {
-        self.want_sign_in = true;
+        match self.session_to_pick_up() {
+            Some(session) => {
+                self.ctl.start_with_session(session);
+            }
+            None => self.want_sign_in = true,
+        }
+    }
+
+    /// A stored session this run is not using yet. Only when signed out: signed in, `s`
+    /// means "use a different key", and the stored one is the one already in use.
+    fn session_to_pick_up(&self) -> Option<Session> {
+        if self.ctl.session.is_some() {
+            return None;
+        }
+        self.store.load()
     }
 
     fn move_box(&mut self, (dx, dy): (i16, i16)) {
@@ -421,6 +457,7 @@ mod tests {
         let ctl = Controller::new(dir.to_path_buf(), Settings::default(), Box::new(NoStore), Arc::new(|_, _| {}));
         let mut a = App {
             ctl,
+            store: Box::new(NoStore),
             glyphs: Glyphs { unicode: true, colors: crate::tui::color::ColorMode::True },
             menu: None,
             drag: None,
@@ -616,5 +653,29 @@ mod tests {
         a.on_terminal(key(KeyCode::Left));
         assert_eq!(a.box_rect.x, x - 1);
         assert!(a.ctl.settings.pos.is_some());
+    }
+
+    #[test]
+    fn s_picks_up_a_stored_session_before_asking_for_a_key() {
+        struct Stored(Session);
+        impl SessionStore for Stored {
+            fn load(&self) -> Option<Session> {
+                Some(self.0.clone())
+            }
+            fn save(&self, _: &Session) -> io::Result<()> {
+                Ok(())
+            }
+            fn clear(&self) {}
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(dir.path());
+        assert!(a.session_to_pick_up().is_none(), "an empty store has nothing to pick up");
+        a.store = Box::new(Stored(Session { session_key: "k".into(), last_active_org: None }));
+        assert_eq!(a.session_to_pick_up().map(|s| s.session_key), Some("k".to_string()));
+        // Already signed in: the stored session is the one in use; `s` asks for a new key.
+        a.ctl.session = Some(Session { session_key: "k".into(), last_active_org: None });
+        assert!(a.session_to_pick_up().is_none());
+        a.on_terminal(key(KeyCode::Char('s')));
+        assert!(a.want_sign_in);
     }
 }
