@@ -87,12 +87,12 @@ impl Glyphs {
         if self.unicode { "✕" } else { "x" }
     }
 
-    /// Shared copy uses "…" and "—"; plain ASCII terminals get "..." and "-".
+    /// Shared copy uses "…" and "—"; plain ASCII terminals get "..." and "-"; anything else non-ASCII becomes "?".
     fn text(self, s: &str) -> String {
         if self.unicode {
             s.to_string()
         } else {
-            s.replace('…', "...").replace('—', "-")
+            s.replace('…', "...").replace('—', "-").chars().map(|c| if c.is_ascii() { c } else { '?' }).collect()
         }
     }
 }
@@ -187,7 +187,7 @@ fn draw_row(f: &mut Frame, inner: Rect, y: u16, r: &Row, stale: bool, g: Glyphs)
     };
 
     let mut x = inner.x + 1;
-    put(x, &r.label, LABEL_W, text_style);
+    put(x, &g.text(&r.label), LABEL_W, text_style);
     x += LABEL_W + 1;
     let filled = ((r.fill.clamp(0.0, 1.0) * bar_w as f64).round() as u16).min(bar_w);
     for i in 0..bar_w {
@@ -195,11 +195,11 @@ fn draw_row(f: &mut Frame, inner: Rect, y: u16, r: &Row, stale: bool, g: Glyphs)
         put(x + i, s, 1, st);
     }
     x += bar_w + 1;
-    let pct = format!("{:>w$}", r.pct_text, w = PCT_W as usize);
+    let pct = format!("{:>w$}", g.text(&r.pct_text), w = PCT_W as usize);
     put(x, &pct, PCT_W, text_style);
     x += PCT_W + 2;
     if with_remain {
-        put(x, &r.remaining, REMAIN_W, dim_style);
+        put(x, &g.text(&r.remaining), REMAIN_W + 1, dim_style);
     }
 }
 
@@ -317,6 +317,27 @@ mod tests {
         assert!(text(&render(&m, A, BOX_W, 4)).is_ascii());
         let s = ViewModel::Message(MSG_SIGNED_OUT.into());
         assert!(text(&render(&s, A, BOX_W, 4)).is_ascii());
+    }
+
+    #[test]
+    fn ascii_mode_cleans_row_text() {
+        let v = ViewModel::Rows {
+            rows: vec![
+                row("Sessión", 39.0, "—", Level::Green),
+                row("Weekly", 48.0, "resetting…", Level::Green),
+            ],
+            status: Status::Fresh,
+            note: None,
+        };
+        let b = render(&v, A, BOX_W, box_height(&v));
+        for y in 0..b.area.height {
+            for x in 0..b.area.width {
+                assert!(b[(x, y)].symbol().is_ascii(), "non-ASCII at {x},{y}:\n{}", text(&b));
+            }
+        }
+        let l = lines(&b);
+        assert!(l[1].contains("  -"), "{}", l[1]);
+        assert!(l[2].contains("resetting"), "{}", l[2]);
     }
 
     #[test]
