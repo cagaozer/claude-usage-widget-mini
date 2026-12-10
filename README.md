@@ -133,7 +133,9 @@ General → Login Items**.
    using the menu entry or autostart.
 3. For the desktop face, install the libraries once:
    `sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0` (Ubuntu 22.04 and newer, or the
-   equivalent on your distribution). The console face needs nothing extra.
+   equivalent on your distribution). The console face needs only `libdbus-1-3`, which
+   normal Ubuntu installs already have; in a minimal container,
+   `sudo apt install libdbus-1-3`.
 4. Start **Claude Usage Widget** from the application menu, or run
    `claude-usage-widget --gui` in a terminal. To start it at login, copy the `.desktop`
    file into `~/.config/autostart/`.

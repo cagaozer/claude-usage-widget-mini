@@ -48,7 +48,10 @@ Packages for the desktop face
 
   sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0
 
-(Ubuntu 22.04 and newer. The console face needs nothing extra.)
+(Ubuntu 22.04 and newer.)
+
+The console face needs only libdbus-1-3, which normal Ubuntu installs already have.
+In a minimal container: sudo apt install libdbus-1-3
 
 Start at login
 --------------
