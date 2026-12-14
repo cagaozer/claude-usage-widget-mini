@@ -113,6 +113,14 @@ mod linux {
         Some(((w.parse().ok()?, h.parse().ok()?), (x.parse().ok()?, y.parse().ok()?)))
     }
 
+    /// The `0x...` id of the window with this exact title, from `xwininfo -root -tree`.
+    fn window_id_titled(display: &str, title: &str) -> Option<String> {
+        let out = Command::new("xwininfo").args(["-display", display, "-root", "-tree"]).output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let line = text.lines().find(|l| l.contains(&format!("\"{title}\"")))?;
+        line.split_whitespace().find(|w| w.starts_with("0x")).map(str::to_string)
+    }
+
     /// Wait up to 3 s for the widget window to appear.
     fn wait_for_widget(display: &str) -> Option<((i32, i32), (i32, i32))> {
         let start = Instant::now();
@@ -162,6 +170,25 @@ mod linux {
         assert!(env.config_dir().join("settings.json").is_file(), "settings were not saved on quit");
         no_session_file(&env.config_dir());
         println!("ok: demo starts and quits");
+
+        // The widget window carries the app's window class and an icon.
+        {
+            let have_xprop = Command::new("xprop").arg("-version").output().is_ok();
+            assert!(have_xprop || !ci, "CI is set but xprop is not available");
+            if have_xwininfo && have_xprop {
+                let mut child = env.launch(&["--demo", "--quit-after", "4"]);
+                wait_for_widget(&env.xvfb.display).expect("no widget window on the X server");
+                let id = window_id_titled(&env.xvfb.display, "Claude Usage").expect("no widget window id");
+                let out = Command::new("xprop").args(["-display", &env.xvfb.display, "-id", &id, "WM_CLASS", "_NET_WM_ICON"]).output().unwrap();
+                let props = String::from_utf8_lossy(&out.stdout).into_owned();
+                assert!(props.contains("WM_CLASS(STRING) = \"claude-usage-widget\", \"claude-usage-widget\""), "wrong window class: {}", props.lines().next().unwrap_or(""));
+                assert!(props.contains("_NET_WM_ICON(CARDINAL)"), "no window icon: {props}");
+                assert!(wait_within(&mut child, Duration::from_secs(6)).is_some_and(|s| s.success()));
+                println!("ok: window class and icon");
+            } else {
+                println!("skipped window class check: xwininfo or xprop is not available");
+            }
+        }
 
         // A second launch while one is running exits quietly.
         let mut first = env.launch(&["--demo", "--quit-after", "4"]);

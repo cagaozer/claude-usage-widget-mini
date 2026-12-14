@@ -63,10 +63,23 @@ fn main() -> std::process::ExitCode {
             eprintln!("claude-usage-widget: Wayland without XWayland — the widget can't stay on top or keep its position");
         }
     }
+    // The window class (WM_CLASS) and the program name are the app id, so the desktop
+    // matches the windows to the menu entry.
+    gtk::glib::set_prgname(Some(claude_usage_widget_linux::desktop::APP_ID));
     if let Err(e) = gtk::init() {
         eprintln!("claude-usage-widget-gui: cannot open the display: {e}");
         return ExitCode::FAILURE;
     }
+
+    // The class is read when a window is created, so setting it right after init is early enough
+    // (the binding refuses to run before init).
+    gtk::gdk::set_program_class(claude_usage_widget_linux::desktop::APP_ID);
+    // Every window (widget, Sign-in, About) gets the app icon; sizes that fail to decode are skipped.
+    let icons: Vec<gtk::gdk_pixbuf::Pixbuf> = claude_usage_widget_linux::desktop::ICON_PNGS
+        .iter()
+        .filter_map(|(_, bytes)| gtk::gdk_pixbuf::Pixbuf::from_read(std::io::Cursor::new(*bytes)).ok())
+        .collect();
+    gtk::Window::set_default_icon_list(&icons);
 
     // The stored session (keyring, or the console's file; the desktop never writes one).
     // Demo mode (debug builds) never reads it.
