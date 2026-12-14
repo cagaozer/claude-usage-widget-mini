@@ -99,17 +99,24 @@ run "$home" "$sys" --autostart
 [ -f "$(autostart_of "$home")" ] || fail "no autostart file"
 ok
 
-# 3. A plain re-run is an upgrade and keeps autostart.
-name="upgrade keeps autostart"
+# 3. A plain re-run is an upgrade: it refreshes the menu entry and icons, keeps autostart.
+name="upgrade refreshes the menu, keeps autostart"
+icon48="$home/.local/share/icons/hicolor/48x48/apps/claude-usage-widget.png"
+menu_entry="$home/.local/share/applications/claude-usage-widget.desktop"
+rm -f "$icon48"
+echo "Exec=stale" > "$menu_entry"
 run "$home" "$sys"
 [ "$status" -eq 0 ] || fail "exit status $status"
+[ -f "$icon48" ] || fail "deleted icon was not restored"
+grep -qFx "Exec=\"$bindir/claude-usage-widget\" --gui" "$menu_entry" || fail "menu entry was not refreshed"
 [ -f "$(autostart_of "$home")" ] || fail "autostart file was removed"
 ok
 
 # 4. Upgrade while the console face runs from the installed program.
 name="upgrade while running"
 # setsid gives the job its own process group, so cleanup can kill all of it.
-# shellcheck disable=SC2016 # $0 is expanded by the inner bash, on purpose.
+# $0 is expanded by the inner bash, on purpose.
+# shellcheck disable=SC2016
 setsid env -i HOME="$home" PATH="$sys" TERM=xterm bash -c \
   'sleep 20 | script -qfec "stty cols 100 rows 30; exec \"$0\" --tui" /dev/null' "$bindir/claude-usage-widget" \
   >/dev/null 2>&1 </dev/null &
@@ -215,6 +222,24 @@ run "$home10" "$sys" --uninstall --purge
 [ "$status" -eq 0 ] || fail "exit status $status"
 [ ! -e "$home10/.config/claude-usage-widget" ] || fail "config folder still there"
 [ ! -e "$home10/.local/bin/claude-usage-widget" ] || fail "program still there"
+ok
+
+# 11. A plain uninstall, then --purge as its message suggests: the programs are gone from
+# ~/.local/bin, so the download's copy must sign out; it must not be skipped silently.
+name="purge after a plain uninstall"
+home11="$(newhome home11)"
+run "$home11" "$sys"
+[ "$status" -eq 0 ] || fail "install: exit status $status"
+mkdir -p "$home11/.config/claude-usage-widget"
+echo '{}' > "$home11/.config/claude-usage-widget/settings.json"
+run "$home11" "$sys" --uninstall
+[ "$status" -eq 0 ] || fail "uninstall: exit status $status"
+has "--uninstall --purge" || fail "uninstall did not suggest --purge"
+run "$home11" "$sys" --uninstall --purge
+[ "$status" -eq 0 ] || fail "exit status $status"
+[ ! -e "$home11/.config/claude-usage-widget" ] || fail "config folder still there"
+has "Signed out" || has "could not remove the saved sign-in" || fail "sign-out was not attempted"
+! has "Removed the programs" || fail "claimed to remove programs that were already gone"
 ok
 
 echo "All install.sh checks passed."

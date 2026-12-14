@@ -133,8 +133,19 @@ if [ "$mode" = uninstall ]; then
   running=false
   if widget_running; then running=true; fi
 
-  if [ "$purge" = yes ] && [ -x "$launcher" ]; then
-    if ! "$launcher" --sign-out; then
+  if [ "$purge" = yes ]; then
+    # The installed program signs out; if it is already gone, the download's copy can.
+    signer=""
+    if [ -x "$launcher" ]; then
+      signer="$launcher"
+    elif [ -x "$here/claude-usage-widget" ]; then
+      signer="$here/claude-usage-widget"
+    fi
+    if [ -z "$signer" ]; then
+      echo "Warning: claude-usage-widget was not found, so the saved sign-in may still be in your" >&2
+      echo "keyring. Run ./claude-usage-widget --sign-out from the download folder, or delete it" >&2
+      echo "in your keyring app (Passwords and Keys)." >&2
+    elif ! "$signer" --sign-out; then
       echo "Warning: could not remove the saved sign-in (see above). Deleting the settings anyway." >&2
     fi
   fi
@@ -171,10 +182,14 @@ if [ "$mode" = uninstall ]; then
     echo "Kept your settings in $cfg/claude-usage-widget (delete them with: ./install.sh --uninstall --purge)."
   fi
 
+  gone=0
   for p in $programs; do
+    if [ -e "$bindir/$p" ] || [ -L "$bindir/$p" ]; then gone=$((gone + 1)); fi
     rm -f -- "$bindir/$p" "$bindir/.$p.new."*
   done
-  echo "Removed the programs from $bindir."
+  if [ "$gone" -gt 0 ]; then
+    echo "Removed the programs from $bindir."
+  fi
   echo "Claude Usage Widget is uninstalled."
   if $running; then
     echo "It is still running, and keeps running until you quit it from its menu."
