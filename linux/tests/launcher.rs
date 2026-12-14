@@ -112,3 +112,53 @@ fn gui_flag_from_a_terminal_detaches_into_its_own_session() {
     // setsid made it a session leader: its session id is its own pid.
     assert_eq!(lines[1].trim(), lines[2].trim());
 }
+
+/// Install/uninstall tests: a HOME with a space, data and config folders inside it.
+fn menu_env(tmp: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let home = tmp.join("my home");
+    std::fs::create_dir_all(&home).unwrap();
+    (home.clone(), home.join("data"), home.join("config"))
+}
+
+#[test]
+fn install_menu_writes_entry_pointing_at_this_binary() {
+    let t = tempfile::tempdir().unwrap();
+    let (home, data, _) = menu_env(t.path());
+    let bin = home.join("claude-usage-widget");
+    std::fs::copy(BIN, &bin).unwrap();
+    let o = launcher(&bin, &home).env("XDG_DATA_HOME", &data).arg("--install-menu").output().unwrap();
+    assert_eq!(o.status.code(), Some(0), "{:?}", o.stderr);
+    let entry = data.join("applications/claude-usage-widget.desktop");
+    let text = std::fs::read_to_string(&entry).unwrap();
+    let exe = bin.canonicalize().unwrap();
+    assert!(text.lines().any(|l| l.starts_with("Exec=") && l.contains(exe.to_str().unwrap())), "{text}");
+    assert!(text.contains("Exec=\""), "{text}");
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("application menu") && out.contains(entry.to_str().unwrap()), "{out}");
+}
+
+#[test]
+fn install_menu_autostart_then_uninstall() {
+    let t = tempfile::tempdir().unwrap();
+    let (home, data, config) = menu_env(t.path());
+    let run = |arg: &[&str]| launcher(Path::new(BIN), &home).env("XDG_DATA_HOME", &data).args(arg).output().unwrap();
+    let o = run(&["--install-menu", "--autostart"]);
+    assert_eq!(o.status.code(), Some(0), "{:?}", o.stderr);
+    let auto = config.join("autostart/claude-usage-widget.desktop");
+    assert!(auto.exists());
+    assert!(String::from_utf8_lossy(&o.stdout).contains("It will start when you log in."));
+    let o = run(&["--uninstall-menu"]);
+    assert_eq!(o.status.code(), Some(0), "{:?}", o.stderr);
+    assert!(String::from_utf8_lossy(&o.stdout).contains("Removed"));
+    assert!(!auto.exists());
+    assert!(!data.join("applications/claude-usage-widget.desktop").exists());
+}
+
+#[test]
+fn install_menu_rejects_a_bad_combination() {
+    let t = tempfile::tempdir().unwrap();
+    let (home, data, _) = menu_env(t.path());
+    let o = launcher(Path::new(BIN), &home).env("XDG_DATA_HOME", &data).args(["--install-menu", "--tui"]).output().unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--install-menu"), "{:?}", o.stderr);
+}

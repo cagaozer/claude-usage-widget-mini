@@ -37,6 +37,14 @@ pub fn choose(flags: Flags, env: Env) -> Face {
     }
 }
 
+/// Adding the desktop widget to (or removing it from) the application menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuAction {
+    /// `autostart`: `Some(true)` on, `Some(false)` off, `None` leave as is.
+    Install { autostart: Option<bool> },
+    Uninstall,
+}
+
 /// Parsed command line.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Args {
@@ -58,14 +66,20 @@ pub struct Args {
     pub panic_after: Option<f64>,
     pub help: bool,
     pub version: bool,
+    pub menu: Option<MenuAction>,
 }
 
 /// Parse arguments (without the program name). `--demo`, `--stall-source`, `--signin-smoke`, `--about-smoke`, `--first-launch-smoke`, `--signin-url`, `--quit-after` and `--panic-after` are debug-only.
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut out = Args::default();
+    let (mut install, mut uninstall, mut autostart, mut no_autostart) = (false, false, false, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--install-menu" => install = true,
+            "--uninstall-menu" => uninstall = true,
+            "--autostart" => autostart = true,
+            "--no-autostart" => no_autostart = true,
             "--tui" => out.flags.tui = true,
             "--gui" => out.flags.gui = true,
             "--sign-in" => out.sign_in = true,
@@ -91,6 +105,26 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             other => return Err(format!("unknown argument: {other}")),
         }
     }
+    const MENU: &str = "--install-menu and --uninstall-menu";
+    if install && uninstall {
+        return Err(format!("{MENU} cannot be used together"));
+    }
+    if autostart && no_autostart {
+        return Err("--autostart and --no-autostart cannot be used together".into());
+    }
+    if (autostart || no_autostart) && !install {
+        return Err(format!("--autostart and --no-autostart only go with --install-menu (see {MENU})"));
+    }
+    if (install || uninstall) && (out.flags.tui || out.flags.gui || out.sign_in || out.sign_out) {
+        return Err(format!("{MENU} cannot be combined with --tui, --gui, --sign-in or --sign-out"));
+    }
+    out.menu = if install {
+        Some(MenuAction::Install { autostart: autostart.then_some(true).or(no_autostart.then_some(false)) })
+    } else if uninstall {
+        Some(MenuAction::Uninstall)
+    } else {
+        None
+    };
     Ok(out)
 }
 
@@ -185,6 +219,37 @@ mod tests {
     }
 
     #[cfg(debug_assertions)]
+    #[test]
+    fn menu_flags() {
+        use MenuAction::*;
+        let m = |a: &[&str]| parse_args(&s(a)).unwrap().menu;
+        assert_eq!(m(&["--install-menu"]), Some(Install { autostart: None }));
+        assert_eq!(m(&["--install-menu", "--autostart"]), Some(Install { autostart: Some(true) }));
+        assert_eq!(m(&["--no-autostart", "--install-menu"]), Some(Install { autostart: Some(false) }));
+        assert_eq!(m(&["--uninstall-menu"]), Some(Uninstall));
+        assert_eq!(m(&["--tui"]), None);
+    }
+
+    #[test]
+    fn menu_flag_combinations_are_rejected() {
+        for bad in [
+            &["--autostart"][..],
+            &["--no-autostart"],
+            &["--install-menu", "--autostart", "--no-autostart"],
+            &["--install-menu", "--uninstall-menu"],
+            &["--uninstall-menu", "--autostart"],
+            &["--install-menu", "--tui"],
+            &["--install-menu", "--gui"],
+            &["--install-menu", "--sign-in"],
+            &["--uninstall-menu", "--sign-out"],
+        ] {
+            let e = parse_args(&s(bad)).unwrap_err();
+            // Each message names the flags that clash (a lone --autostart is told to use --install-menu).
+            let named = bad.iter().filter(|f| e.contains(**f)).count();
+            assert!(named >= 2 || e.contains("--install-menu"), "{bad:?}: {e}");
+        }
+    }
+
     #[test]
     fn signin_debug_flags() {
         let a = parse_args(&s(&["--signin-smoke", "--signin-url", "about:blank"])).unwrap();

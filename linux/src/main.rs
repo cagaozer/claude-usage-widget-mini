@@ -19,12 +19,18 @@ fn main() {
     };
     if args.help {
         println!("Usage: claude-usage-widget [--tui | --gui] [--sign-in] [--sign-out] [--help] [--version]");
+        println!("  --install-menu [--autostart|--no-autostart]  add the desktop widget to the application menu");
+        println!("  --uninstall-menu  remove it (and autostart) again");
         println!("  --sign-in, --sign-out  console only (the desktop widget signs in from its own window)");
         return;
     }
     if args.version {
         println!("claude-usage-widget {}", env!("CARGO_PKG_VERSION"));
         return;
+    }
+
+    if let Some(action) = args.menu {
+        std::process::exit(menu(action));
     }
 
     if args.sign_out {
@@ -68,6 +74,54 @@ fn main() {
             });
         }
         Face::Desktop => launch_desktop(gui.expect("Desktop implies a GUI binary"), &argv, args.flags.gui && env.tty),
+    }
+}
+
+/// `--install-menu` / `--uninstall-menu`: returns the exit code.
+#[cfg(target_os = "linux")]
+fn menu(action: claude_usage_widget_linux::face::MenuAction) -> i32 {
+    use claude_usage_widget_linux::desktop::{install, uninstall, Targets};
+    use claude_usage_widget_linux::face::MenuAction;
+
+    let Some(targets) = Targets::from_env() else {
+        eprintln!("claude-usage-widget: cannot find your home folder (HOME is not set)");
+        return 1;
+    };
+    match action {
+        MenuAction::Install { autostart } => {
+            let launcher = match std::env::current_exe() {
+                Ok(p) => p.canonicalize().unwrap_or(p),
+                Err(e) => {
+                    eprintln!("claude-usage-widget: cannot find this program's own path: {e}");
+                    return 1;
+                }
+            };
+            match install(&targets, &launcher, autostart) {
+                Ok(done) => {
+                    println!("Added Claude Usage Widget to the application menu: {}", done.menu_entry.display());
+                    match done.autostart {
+                        Some(true) => println!("It will start when you log in."),
+                        Some(false) => println!("It will not start when you log in."),
+                        None => {}
+                    }
+                    0
+                }
+                Err(e) => {
+                    eprintln!("claude-usage-widget: {e}");
+                    1
+                }
+            }
+        }
+        MenuAction::Uninstall => match uninstall(&targets) {
+            Ok(removed) => {
+                println!("Removed {} file(s) for the application menu and autostart.", removed.len());
+                0
+            }
+            Err(e) => {
+                eprintln!("claude-usage-widget: {e}");
+                1
+            }
+        },
     }
 }
 
