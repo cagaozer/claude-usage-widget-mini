@@ -133,6 +133,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libdbus-1-dev xvfb x11-utils
+      - name: Shellcheck
+        run: shellcheck packaging/linux/install.sh scripts/test-install.sh scripts/linux-package.sh scripts/make-icons.sh
       - name: Test
         run: xvfb-run -a cargo test --workspace
       - name: Build release binaries
@@ -150,6 +152,8 @@ jobs:
           grep -q 'Claude usage' console-smoke.log
       - name: Package
         run: scripts/linux-package.sh
+      - name: Install test (install, upgrade, uninstall from the tarball)
+        run: scripts/test-install.sh ClaudeUsageWidget-linux-x86_64.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: ClaudeUsageWidget-linux

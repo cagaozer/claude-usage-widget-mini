@@ -29,13 +29,13 @@ done
 # Windows ico, from direct renders at each size.
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-sizes="16 20 24 32 40 48 64 256"
-for n in $sizes; do render "$n" "$tmp/$n.png"; done
+sizes=(16 20 24 32 40 48 64 256)
+for n in "${sizes[@]}"; do render "$n" "$tmp/$n.png"; done
 python3 -I -c '
 import sys
 from PIL import Image
 tmp, out, sizes = sys.argv[1], sys.argv[2], [int(s) for s in sys.argv[3:]]
 imgs = [Image.open(f"{tmp}/{n}.png").convert("RGBA") for n in sizes]
 imgs[-1].save(out, format="ICO", sizes=[(n, n) for n in sizes], append_images=imgs[:-1])
-' "$tmp" windows/assets/icon.ico $sizes
+' "$tmp" windows/assets/icon.ico "${sizes[@]}"
 echo "icons written"

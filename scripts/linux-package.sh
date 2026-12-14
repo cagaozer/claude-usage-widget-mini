@@ -20,7 +20,8 @@ part="$out/.$name.tar.gz.$$"
 trap 'rm -rf "$stage" "$part"' EXIT
 mkdir "$stage/$name"
 chmod 755 "$stage/$name"
-install -m 755 "$rel/claude-usage-widget" "$rel/claude-usage-widget-gui" "$stage/$name/"
+install -m 755 "$rel/claude-usage-widget" "$rel/claude-usage-widget-gui" \
+  "$root/packaging/linux/install.sh" "$stage/$name/"
 install -m 644 "$root/packaging/linux/claude-usage-widget.desktop" \
   "$root/packaging/linux/INSTALL.txt" "$root/LICENSE" "$stage/$name/"
 mkdir "$stage/$name/icons"
