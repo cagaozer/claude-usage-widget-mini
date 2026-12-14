@@ -148,9 +148,9 @@ You don't need `sudo` or root. The installer only writes to your own home folder
 
 The installer copies the two programs into `~/.local/bin`. Then it asks two questions:
 
-- **Add Claude Usage Widget to your application menu?** The default is yes. Press
+- **Add Claude Usage Widget to your application menu? [Y/n]** The default is yes. Press
   <kbd>Enter</kbd> to accept it.
-- **Start Claude Usage Widget when you log in?** The default is no. Type `y` if you want it.
+- **Start Claude Usage Widget when you log in? [y/N]** The default is no. Type `y` if you want it.
 
 It ends by telling you how to start the widget. If you run it with no terminal (in a
 script, for example), it doesn't ask anything and uses the defaults.
@@ -227,8 +227,10 @@ removes the stored session from both places.
 #### Upgrade
 
 Download the new version, unpack it, and run `./install.sh` again from its folder. It
-asks nothing. It replaces the programs, refreshes the menu entry and keeps your settings,
-your sign-in and your start-at-login choice. If the widget is running, quit it from its
+asks nothing if the menu entry is already there (an install done with `--no-menu` gets
+asked again). It replaces the programs, refreshes the menu entry, and the start-at-login
+entry too if you have one. It keeps your settings, your sign-in and your start-at-login
+choice. If the widget is running, quit it from its
 menu and start it again to use the new version.
 
 #### Uninstall
@@ -242,7 +244,10 @@ From the unpacked download folder:
 This removes the two programs, the menu entry, the icons and the start-at-login entry. It
 keeps your settings and sign-in, so a later install picks up where you left off. To also
 sign out and delete your settings (the `~/.config/claude-usage-widget` folder), add
-`--purge`:
+`--purge`. In a terminal, the uninstall asks `Also delete your settings and saved
+sign-in? [y/N]` (the default is no); `--purge` and `--keep-settings` answer it for you.
+If the widget is running, quit it first: it saves its settings again when it quits.
+
 
 ```sh
 ./install.sh --uninstall --purge
@@ -267,9 +272,9 @@ If you'd rather not use the script, `INSTALL.txt` in the download lists the `cp`
 Once the programs are in place, the program can set up the menu entry itself:
 
 ```sh
-claude-usage-widget --install-menu                  # add to the application menu
-claude-usage-widget --install-menu --autostart      # ...and start at login
-claude-usage-widget --uninstall-menu                # remove the menu entry and autostart
+~/.local/bin/claude-usage-widget --install-menu                  # add to the application menu
+~/.local/bin/claude-usage-widget --install-menu --autostart      # ...and start at login
+~/.local/bin/claude-usage-widget --uninstall-menu                # remove the menu entry and autostart
 ```
 
 #### Troubleshooting

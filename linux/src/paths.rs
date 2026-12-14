@@ -104,7 +104,15 @@ mod tests {
         assert!(matches!(first, Instance::Held(_)));
         assert!(matches!(lock_instance(tmp.path()), Instance::Other));
         drop(first);
-        assert!(matches!(lock_instance(tmp.path()), Instance::Held(_)));
+        // A child forked by another test thread can briefly hold the lock's descriptor.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            if matches!(lock_instance(tmp.path()), Instance::Held(_)) {
+                break;
+            }
+            assert!(std::time::Instant::now() < end, "lock was never released");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     #[test]

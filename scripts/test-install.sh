@@ -242,4 +242,35 @@ has "Signed out" || has "could not remove the saved sign-in" || fail "sign-out w
 ! has "Removed the programs" || fail "claimed to remove programs that were already gone"
 ok
 
+# 12. An exported CDPATH must not break locating the download folder: run the installer by
+# a relative path other than ./install.sh.
+name="CDPATH exported"
+home12="$(newhome home12)"
+status=0
+(cd "$work" && env -i HOME="$home12" PATH="$sys" CDPATH=.:/nonexistent \
+  ClaudeUsageWidget-linux-x86_64/install.sh) </dev/null >"$out" 2>&1 || status=$?
+[ "$status" -eq 0 ] || fail "exit status $status"
+[ -x "$home12/.local/bin/claude-usage-widget" ] || fail "program not installed"
+ok
+
+# 13. Purging while the widget runs says to quit it first (it saves its settings on quit).
+if command -v flock >/dev/null 2>&1; then
+  name="purge while running"
+  home13="$(newhome home13)"
+  run "$home13" "$sys"
+  [ "$status" -eq 0 ] || fail "install: exit status $status"
+  mkdir -p "$home13/.config/claude-usage-widget"
+  echo '{}' > "$home13/.config/claude-usage-widget/settings.json"
+  : > "$home13/.config/claude-usage-widget/.lock"
+  flock "$home13/.config/claude-usage-widget/.lock" sleep 20 &
+  holder=$!
+  sleep 0.5
+  run "$home13" "$sys" --uninstall --purge
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  [ "$status" -eq 0 ] || fail "exit status $status"
+  has "Quit it from its menu, then run this purge again" || fail "no quit-first message"
+  ok
+fi
+
 echo "All install.sh checks passed."

@@ -219,7 +219,9 @@ fn remove_file(path: &Path) -> Result<bool, DesktopError> {
     }
 }
 
-/// Install the menu entry and icons; switch autostart on or off, or leave it (`None`).
+/// Install the menu entry and icons; switch autostart on or off, or leave its on/off state
+/// as it was (`None`): an autostart entry that already exists is rewritten with the fresh
+/// entry text (so it keeps pointing at this program), and an absent one stays absent.
 pub fn install(
     t: &Targets,
     launcher: &Path,
@@ -237,7 +239,12 @@ pub fn install(
         Some(false) => {
             remove_file(&autostart_path(t))?;
         }
-        None => {}
+        None => {
+            let auto = autostart_path(t);
+            if auto.exists() {
+                write_file(&auto, text.as_bytes())?;
+            }
+        }
     }
     Ok(Installed {
         menu_entry,
@@ -397,6 +404,9 @@ mod tests {
         assert_eq!(std::fs::read(&svg).unwrap(), ICON_SVG);
         assert_eq!(mode(&svg), 0o644);
         assert!(!autostart_path(&t).exists());
+        // Unchanged autostart that was absent stays absent.
+        install(&t, Path::new("/y/claude-usage-widget"), None).unwrap();
+        assert!(!autostart_path(&t).exists());
     }
 
     #[test]
@@ -413,6 +423,13 @@ mod tests {
         let same = install(&t, p, None).unwrap();
         assert_eq!(same.autostart, None);
         assert!(autostart_path(&t).exists());
+        // An upgrade from elsewhere refreshes an existing autostart entry, still on.
+        std::fs::write(autostart_path(&t), "stale").unwrap();
+        install(&t, p, None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(autostart_path(&t)).unwrap(),
+            entry(p).unwrap()
+        );
         let off = install(&t, p, Some(false)).unwrap();
         assert_eq!(off.autostart, Some(false));
         assert!(!autostart_path(&t).exists());

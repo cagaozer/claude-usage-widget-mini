@@ -70,8 +70,10 @@ Upgrade
 -------
 
 Unpack the new download and run ./install.sh again from its folder. It asks
-nothing. It replaces the programs and refreshes the menu entry. Your settings,
-your sign-in and your start-at-login choice are kept. If the widget is
+nothing if the menu entry is already there (an install done with --no-menu is
+asked again). It replaces the programs and refreshes the menu entry, and the
+start-at-login entry too if you have one. Your settings, your sign-in and your
+start-at-login choice are kept. If the widget is
 running, quit it from its menu and start it again.
 
 Uninstall
@@ -84,6 +86,11 @@ entry. It keeps your settings and sign-in. To also sign out and delete your
 settings (~/.config/claude-usage-widget):
 
   ./install.sh --uninstall --purge
+
+In a terminal, the uninstall asks "Also delete your settings and saved
+sign-in? [y/N]" (default: no); --purge and --keep-settings answer it for you.
+If the widget is running, quit it first: it saves its settings again when it
+quits.
 
 Installer options
 -----------------

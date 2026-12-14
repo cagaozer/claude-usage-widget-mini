@@ -101,7 +101,7 @@ if [ -z "${HOME:-}" ]; then
 fi
 
 # 3. Folders. Empty values count as unset, as they do for the programs themselves.
-here="$(cd "$(dirname "$0")" && pwd)"
+here="$(CDPATH='' cd -- "$(dirname -- "$0")" >/dev/null && pwd)"
 bindir="$HOME/.local/bin"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 cfg="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -174,6 +174,9 @@ if [ "$mode" = uninstall ]; then
   fi
 
   if [ "$purge" = yes ]; then
+    if $running; then
+      echo "The widget is running, and it saves its settings again when it quits. Quit it from its menu, then run this purge again." >&2
+    fi
     if [ -e "$cfg/claude-usage-widget" ]; then
       rm -rf -- "$cfg/claude-usage-widget"
       echo "Deleted your settings: $cfg/claude-usage-widget"
