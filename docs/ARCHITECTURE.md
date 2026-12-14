@@ -256,3 +256,20 @@ console never links GTK.
 - **release** (on `v*` tags): publishes `ClaudeUsageWidget.exe`,
   `ClaudeUsageWidget-mac.zip` and `ClaudeUsageWidget-linux-x86_64.tar.gz` as a GitHub
   Release.
+
+To cut a release:
+
+1. Set the same `version` in all five crates (`core`, `windows`, `macos`, `linux`,
+   `linux-gui` `Cargo.toml`) and build once so `Cargo.lock` follows. Every app's About
+   box and `--version` read `CARGO_PKG_VERSION`, and the update check compares it with the
+   latest release tag, so a stale crate version shows the old number and offers a
+   pointless "update".
+2. In `CHANGELOG.md`, turn `[Unreleased]` into `[X.Y.Z] - <date>` above a new empty
+   `[Unreleased]`, and add the compare links at the bottom.
+3. Push to `main` and wait for CI to pass, then push an annotated tag `vX.Y.Z` on that
+   commit. The tag's run builds everything again and the **release** job publishes it.
+
+The icons are generated files: after changing `assets/images/icon.svg`, run
+`scripts/make-icons.sh` (needs `resvg` from `cargo install resvg`, and Python 3 Pillow)
+and commit its output. The README screenshots in `docs/` are 276 px wide, the widget on a
+black 12 px margin; the Linux one was taken from the debug `--demo` build under Xvfb.
