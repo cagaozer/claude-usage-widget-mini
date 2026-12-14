@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <!-- Gentle top-to-bottom warm terracotta gradient centered on #D97757 -->
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#E38564"/>
+      <stop offset="50%" stop-color="#D97757"/>
+      <stop offset="100%" stop-color="#C66242"/>
+    </linearGradient>
+
+    <!-- Subtle shadow to gently lift the filled bars off the tracks -->
+    <filter id="bar-shadow" x="-20%" y="-25%" width="140%" height="160%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#5C2412" flood-opacity="0.18"/>
+    </filter>
+  </defs>
+
+  <!-- Continuous-curvature squircle filling the 1024x1024 canvas -->
+  <path
+    d="M 280 0
+       L 744 0
+       C 940 0 1024 84 1024 280
+       L 1024 744
+       C 1024 940 940 1024 744 1024
+       L 280 1024
+       C 84 1024 0 940 0 744
+       L 0 280
+       C 0 84 84 0 280 0 Z"
+    fill="url(#bg-grad)"
+  />
+
+  <!-- Top progress bar: 5-hour session limit (70% filled) -->
+  <g>
+    <rect x="192" y="256" width="640" height="192" rx="96" ry="96" fill="#5C2412" fill-opacity="0.30"/>
+    <rect x="192" y="256" width="448" height="192" rx="96" ry="96" fill="#FFF9F4" filter="url(#bar-shadow)"/>
+  </g>
+
+  <!-- Bottom progress bar: weekly limit (35% filled) -->
+  <g>
+    <rect x="192" y="576" width="640" height="192" rx="96" ry="96" fill="#5C2412" fill-opacity="0.30"/>
+    <rect x="192" y="576" width="224" height="192" rx="96" ry="96" fill="#FFF9F4" filter="url(#bar-shadow)"/>
+  </g>
+</svg>

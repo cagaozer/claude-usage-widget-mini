@@ -14,7 +14,7 @@ Install (per user, no root needed)
            ~/.local/share/icons/hicolor/48x48/apps
   cp claude-usage-widget claude-usage-widget-gui ~/.local/bin/
   cp claude-usage-widget.desktop ~/.local/share/applications/
-  cp claude-usage-widget.png ~/.local/share/icons/hicolor/48x48/apps/
+  cp icons/claude-usage-widget-48.png ~/.local/share/icons/hicolor/48x48/apps/claude-usage-widget.png
 
 Make sure ~/.local/bin is on your PATH (the menu entry runs
 "claude-usage-widget --gui"). Note: on Ubuntu, ~/.profile adds ~/.local/bin to
