@@ -1,9 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=Claude Usage Widget
-Comment=Shows your Claude usage limits in a small always-on-top widget
+Comment=See your Claude session and weekly usage limits at a glance
 Exec=claude-usage-widget --gui
 Icon=claude-usage-widget
 Categories=Utility;
+Keywords=claude;usage;limits;anthropic;quota;widget;
 Terminal=false
 StartupNotify=false
+StartupWMClass=claude-usage-widget

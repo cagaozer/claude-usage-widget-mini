@@ -4,6 +4,8 @@
 //! Every module is Linux-only. On other targets this crate builds an empty library.
 
 #[cfg(target_os = "linux")]
+pub mod desktop;
+#[cfg(target_os = "linux")]
 pub mod face;
 #[cfg(target_os = "linux")]
 pub mod paths;
