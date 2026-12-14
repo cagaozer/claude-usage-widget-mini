@@ -218,7 +218,6 @@ mod tests {
         assert!(parse_args(&s(&["--bogus"])).unwrap_err().contains("--bogus"));
     }
 
-    #[cfg(debug_assertions)]
     #[test]
     fn menu_flags() {
         use MenuAction::*;
@@ -232,24 +231,27 @@ mod tests {
 
     #[test]
     fn menu_flag_combinations_are_rejected() {
-        for bad in [
-            &["--autostart"][..],
-            &["--no-autostart"],
-            &["--install-menu", "--autostart", "--no-autostart"],
-            &["--install-menu", "--uninstall-menu"],
-            &["--uninstall-menu", "--autostart"],
-            &["--install-menu", "--tui"],
-            &["--install-menu", "--gui"],
-            &["--install-menu", "--sign-in"],
-            &["--uninstall-menu", "--sign-out"],
-        ] {
-            let e = parse_args(&s(bad)).unwrap_err();
-            // Each message names the flags that clash (a lone --autostart is told to use --install-menu).
-            let named = bad.iter().filter(|f| e.contains(**f)).count();
-            assert!(named >= 2 || e.contains("--install-menu"), "{bad:?}: {e}");
+        // (arguments, the two flags the message must name)
+        let cases: [(&[&str], [&str; 2]); 9] = [
+            (&["--autostart"], ["--autostart", "--install-menu"]),
+            (&["--no-autostart"], ["--no-autostart", "--install-menu"]),
+            (&["--install-menu", "--autostart", "--no-autostart"], ["--autostart", "--no-autostart"]),
+            (&["--install-menu", "--uninstall-menu"], ["--install-menu", "--uninstall-menu"]),
+            (&["--uninstall-menu", "--autostart"], ["--autostart", "--install-menu"]),
+            (&["--install-menu", "--tui"], ["--install-menu", "--tui"]),
+            (&["--install-menu", "--gui"], ["--install-menu", "--gui"]),
+            (&["--install-menu", "--sign-in"], ["--install-menu", "--sign-in"]),
+            (&["--uninstall-menu", "--sign-out"], ["--uninstall-menu", "--sign-out"]),
+        ];
+        for (args, names) in cases {
+            let e = parse_args(&s(args)).unwrap_err();
+            for n in names {
+                assert!(e.contains(n), "{args:?}: {e} does not name {n}");
+            }
         }
     }
 
+    #[cfg(debug_assertions)]
     #[test]
     fn signin_debug_flags() {
         let a = parse_args(&s(&["--signin-smoke", "--signin-url", "about:blank"])).unwrap();
