@@ -8,6 +8,10 @@ All notable changes to Claude Usage Widget are listed here. The format follows
 
 ### Added
 
+- **A new app icon on every platform.**
+- **Linux: `install.sh` adds the desktop widget to your application menu, and optionally
+  to start at login.** It also handles upgrades and uninstalls. Plus
+  `claude-usage-widget --install-menu` / `--uninstall-menu`.
 - **Light and dark themes, on every platform.** A new **Theme** submenu in the menu:
   **Match system** (the default), **Dark** and **Light**. The choice is saved with the
   other settings; older settings files load as Match system. Match system follows
@@ -37,6 +41,11 @@ All notable changes to Claude Usage Widget are listed here. The format follows
   - Typing `claude-usage-widget` in a terminal gives the console; the application menu
     and autostart give the desktop. Download `ClaudeUsageWidget-linux-x86_64.tar.gz`
     from the Releases page; the README has the install steps.
+
+### Changed
+
+- **Linux: the menu entry runs the widget by its full path**, so it works right after
+  installing, without logging out.
 
 ### Fixed
 

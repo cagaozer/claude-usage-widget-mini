@@ -127,30 +127,57 @@ General → Login Items**.
 
 ### Linux (x86_64)
 
-1. Download `ClaudeUsageWidget-linux-x86_64.tar.gz` and unpack it
-   (`tar xzf ClaudeUsageWidget-linux-x86_64.tar.gz`).
-2. Install it for your user (no root needed):
+#### Install
+
+You don't need `sudo` or root. The installer only writes to your own home folder.
+
+1. Download `ClaudeUsageWidget-linux-x86_64.tar.gz` from the
+   [Releases page](https://github.com/cagaozer/claude-usage-widget-mini/releases).
+2. Open a terminal in the folder you saved it to, and unpack it:
 
    ```sh
-   mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/48x48/apps
-   cp claude-usage-widget claude-usage-widget-gui ~/.local/bin/
-   cp claude-usage-widget.desktop ~/.local/share/applications/
-   cp claude-usage-widget.png ~/.local/share/icons/hicolor/48x48/apps/
+   tar xzf ClaudeUsageWidget-linux-x86_64.tar.gz
    ```
 
-   `~/.local/bin` must be on your `PATH`. On Ubuntu, `~/.profile` adds it at login only
-   if the folder already exists, so if you just created it, log out and back in before
-   using the menu entry or autostart.
-3. For the desktop face, install the libraries once:
-   `sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0` (Ubuntu 22.04 and newer, or the
-   equivalent on your distribution). The console face needs only `libdbus-1-3`, which
-   normal Ubuntu installs already have; in a minimal container,
-   `sudo apt install libdbus-1-3`.
-4. Start **Claude Usage Widget** from the application menu, or run
-   `claude-usage-widget --gui` in a terminal. On a first launch, when the keyring is
-   reachable and holds no sign-in yet, the desktop face opens the sign-in window by
-   itself, as Windows and macOS do. To start it at login, copy the `.desktop`
-   file into `~/.config/autostart/`.
+3. Go into the new folder and run the installer:
+
+   ```sh
+   cd ClaudeUsageWidget-linux-x86_64
+   ./install.sh
+   ```
+
+The installer copies the two programs into `~/.local/bin`. Then it asks two questions:
+
+- **Add Claude Usage Widget to your application menu?** The default is yes. Press
+  <kbd>Enter</kbd> to accept it.
+- **Start Claude Usage Widget when you log in?** The default is no. Type `y` if you want it.
+
+It ends by telling you how to start the widget. If you run it with no terminal (in a
+script, for example), it doesn't ask anything and uses the defaults.
+
+#### Desktop libraries
+
+The desktop widget needs two libraries. Many desktops already have them. If yours doesn't,
+the installer says so, still installs, and prints this line for you to run:
+
+```sh
+sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0
+```
+
+That is for Ubuntu 22.04 and newer. On another distribution, install the equivalent GTK 3
+and WebKitGTK 4.1 packages. The console face needs only `libdbus-1-3`, which normal Ubuntu
+installs already have; in a minimal container, `sudo apt install libdbus-1-3`.
+
+#### Start it
+
+Open your application menu and search for **Claude Usage Widget** (it is in Accessories or
+Utilities; searching for "claude", "usage" or "limits" also finds it). Or, in a terminal,
+run `claude-usage-widget --gui`. On a first launch, when the keyring is reachable and
+holds no sign-in yet, the desktop face opens the sign-in window by itself, as Windows
+and macOS do.
+
+On Wayland the widget runs through XWayland, because only X11 windows can stay on top
+and keep their position.
 
 There are two faces of the same widget, sharing one sign-in:
 
@@ -196,6 +223,66 @@ server) does the console face save it to `~/.config/claude-usage-widget/session.
 readable only by you (mode 0600). Anyone who can read that file, such as root or a backup
 of your home folder, can use your claude.ai session. `claude-usage-widget --sign-out`
 removes the stored session from both places.
+
+#### Upgrade
+
+Download the new version, unpack it, and run `./install.sh` again from its folder. It
+asks nothing. It replaces the programs, refreshes the menu entry and keeps your settings,
+your sign-in and your start-at-login choice. If the widget is running, quit it from its
+menu and start it again to use the new version.
+
+#### Uninstall
+
+From the unpacked download folder:
+
+```sh
+./install.sh --uninstall
+```
+
+This removes the two programs, the menu entry, the icons and the start-at-login entry. It
+keeps your settings and sign-in, so a later install picks up where you left off. To also
+sign out and delete your settings (the `~/.config/claude-usage-widget` folder), add
+`--purge`:
+
+```sh
+./install.sh --uninstall --purge
+```
+
+#### Installer options
+
+| Option | What it does |
+|---|---|
+| `--menu`, `--no-menu` | Add the widget to the application menu, or don't. Default: yes. |
+| `--autostart`, `--no-autostart` | Start it when you log in, or don't. Default: no. |
+| `--uninstall` | Remove the programs, the menu entry and autostart. |
+| `--purge`, `--keep-settings` | With `--uninstall`: also sign out and delete your settings, or keep them. Default: keep. |
+| `--help` | Show the options. |
+
+Without these options the installer asks, when it runs in a terminal. It refuses to run
+as root.
+
+#### Install by hand
+
+If you'd rather not use the script, `INSTALL.txt` in the download lists the `cp` commands.
+Once the programs are in place, the program can set up the menu entry itself:
+
+```sh
+claude-usage-widget --install-menu                  # add to the application menu
+claude-usage-widget --install-menu --autostart      # ...and start at login
+claude-usage-widget --uninstall-menu                # remove the menu entry and autostart
+```
+
+#### Troubleshooting
+
+- **The widget doesn't appear, or the installer listed missing libraries.** Install them
+  (see Desktop libraries above). To see the error, run `claude-usage-widget-gui` in a
+  terminal.
+- **`claude-usage-widget: command not found`.** `~/.local/bin` isn't on your `PATH` yet.
+  Log out and back in (Ubuntu adds it at login once the folder exists), or add the folder
+  to your `PATH`. The menu entry works anyway, because it runs the program by its full path.
+- **Wayland without XWayland.** The widget can't stay on top or keep its position. Install
+  or enable XWayland, or log in with an X11 session.
+- **The menu entry doesn't show up.** On some desktops, log out and back in once.
 
 ### Signing in
 
@@ -262,8 +349,9 @@ To remove everything: quit the widget, delete the app, delete the
 | Your session, only if no keyring is reachable (console face) | `~/.config/claude-usage-widget/session.json`, mode 0600 |
 | Sign-in browser data (desktop face) | Nowhere: the sign-in window keeps it in memory only |
 
-To remove everything: `claude-usage-widget --sign-out`, then delete the two programs,
-the `.desktop` and icon files you copied, and the `~/.config/claude-usage-widget` folder.
+To remove everything: run `./install.sh --uninstall --purge` from the unpacked download
+(it signs out, removes the programs, menu entry and icons, and deletes
+`~/.config/claude-usage-widget`).
 
 Every settings file also holds your theme choice.
 
@@ -315,6 +403,10 @@ cargo build --release -p claude_usage_widget_linux -p claude_usage_widget_linux_
 scripts/linux-package.sh
 # -> ClaudeUsageWidget-linux-x86_64.tar.gz
 ```
+
+The app icon is drawn once, in `assets/images/icon.svg`. `scripts/make-icons.sh`
+regenerates every platform's icon files from it; it needs `resvg`
+(`cargo install resvg`) and Python 3 with Pillow (`pip install pillow`).
 
 Debug builds accept `--demo` to show fake data without signing in:
 `cargo run -p claude_usage_widget_win -- --demo` (Windows) or

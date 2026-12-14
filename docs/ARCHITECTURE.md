@@ -23,9 +23,12 @@ windows/            crate claude_usage_widget_win → ClaudeUsageWidget.exe
 macos/              crate claude_usage_widget_mac → ClaudeUsageWidget.app
 linux/              crate claude_usage_widget_linux → claude-usage-widget (console face + launcher)
 linux-gui/          crate claude_usage_widget_linux_gui → claude-usage-widget-gui (desktop face)
-packaging/linux/    .desktop entry, icon and INSTALL.txt for the Linux download
+assets/images/      icon.svg: the one source of the app icon
+packaging/linux/    install.sh, .desktop entry, icons/ (PNG sizes + SVG) and INSTALL.txt for the Linux download
 tests/fixtures/     sample API responses used by core tests
-scripts/            Windows leak-check script, linux-package.sh (builds the Linux tarball)
+scripts/            Windows leak-check script, linux-package.sh (builds the Linux tarball),
+                    make-icons.sh (renders every platform icon from assets/images/icon.svg),
+                    test-install.sh (tests install.sh against the built tarball)
 .github/workflows/  CI: build + test all three apps, publish releases on v* tags
 docs/               screenshot, this file, design specs and plans
 ```
@@ -151,6 +154,11 @@ console never links GTK.
   face (even on a desktop, so tmux and zellij panes show the box); a launch from the app
   menu or autostart, or `--gui`, runs `claude-usage-widget-gui`, found beside the
   launcher or on `PATH`. With no display and no terminal there is nothing to show.
+- `desktop.rs`: the per-user menu entry. It writes the `.desktop` file (with `Exec=` set to
+  the launcher's full path, so it works before the next login), the icon set (embedded in
+  the binary) under the XDG data home, and optionally an autostart entry. It backs
+  `claude-usage-widget --install-menu [--autostart|--no-autostart]` and `--uninstall-menu`,
+  which `packaging/linux/install.sh` calls; nothing needs root.
 - `store.rs`: the `SessionStore`. The Secret Service keyring when one is reachable,
   otherwise a private file (`session.json`, mode 0600, directory 0700, atomic write).
   Each copy carries a `saved_at` time and the newer one wins on load, so a key pasted
@@ -187,6 +195,9 @@ console never links GTK.
   watches for changes. `aboutbox.rs` is a GTK window (name, version, repository link,
   Check for updates, Open download page, Close); the check runs on a worker thread and the
   link opens with `gtk::show_uri_on_window`.
+- `main.rs` sets the program name to the app id, so the window class (`WM_CLASS`) is
+  `claude-usage-widget` and the desktop matches windows to the menu entry. Every window
+  (widget, Sign-in, About) gets the app icon.
 - First launch: `app.rs` maps the store's `LoadState` to a start mode; only `Empty` opens
   sign-in by itself.
 - `signin.rs`: claude.ai's login page in a WebKitGTK web view (4.1 API, libsoup 3) with an
@@ -239,7 +250,9 @@ console never links GTK.
   universal (Apple Silicon + Intel) binary and the leak check.
 - **linux** (every push, Ubuntu 22.04): test under Xvfb, release build, a check that the
   console binary does not link GTK, smoke runs of both faces with demo data, then
-  `scripts/linux-package.sh` and upload of `ClaudeUsageWidget-linux-x86_64.tar.gz`.
+  `scripts/linux-package.sh`, and `scripts/test-install.sh` (install, upgrade and uninstall
+  from the tarball), and upload of `ClaudeUsageWidget-linux-x86_64.tar.gz`. Before the
+  tests, shellcheck runs on `install.sh` and the scripts.
 - **release** (on `v*` tags): publishes `ClaudeUsageWidget.exe`,
   `ClaudeUsageWidget-mac.zip` and `ClaudeUsageWidget-linux-x86_64.tar.gz` as a GitHub
   Release.

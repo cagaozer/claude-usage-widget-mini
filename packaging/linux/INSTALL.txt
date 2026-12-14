@@ -7,30 +7,47 @@ The download holds two programs:
                            launcher that picks the face to show
   claude-usage-widget-gui  the desktop face (a small floating window)
 
-Install (per user, no root needed)
-----------------------------------
+Install
+-------
 
-  mkdir -p ~/.local/bin ~/.local/share/applications \
-           ~/.local/share/icons/hicolor/48x48/apps
-  cp claude-usage-widget claude-usage-widget-gui ~/.local/bin/
-  cp claude-usage-widget.desktop ~/.local/share/applications/
-  cp icons/claude-usage-widget-48.png ~/.local/share/icons/hicolor/48x48/apps/claude-usage-widget.png
+You do not need sudo or root. Everything goes into your home folder.
 
-Make sure ~/.local/bin is on your PATH (the menu entry runs
-"claude-usage-widget --gui"). Note: on Ubuntu, ~/.profile adds ~/.local/bin to
-PATH at login only if the folder already exists. If you just created it with
-the commands above, the menu entry and autostart do nothing until you log out
-and back in. Then start "Claude Usage Widget" from the
-application menu, or run "claude-usage-widget --gui" in a terminal.
+  1. Unpack the download:     tar xzf ClaudeUsageWidget-linux-x86_64.tar.gz
+  2. Go into the folder:      cd ClaudeUsageWidget-linux-x86_64
+  3. Run the installer:       ./install.sh
 
-If the widget doesn't appear, run "claude-usage-widget-gui" in a terminal to
-see its error messages.
+The installer copies both programs into ~/.local/bin. Then it asks:
 
-Only want the console? Copy just claude-usage-widget; it needs no desktop
-libraries.
+  Add Claude Usage Widget to your application menu? [Y/n]
+  Start Claude Usage Widget when you log in? [y/N]
 
-What runs where
----------------
+Press Enter to accept the answer in capitals. Without a terminal it asks
+nothing and uses those answers.
+
+Desktop libraries
+-----------------
+
+The desktop widget needs two libraries. If they are missing, the installer
+tells you, still installs, and shows this line:
+
+  sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0
+
+(Ubuntu 22.04 and newer. On another distribution, install the matching GTK 3
+and WebKitGTK 4.1 packages.)
+
+The console face needs only libdbus-1-3, which normal Ubuntu installs already
+have. In a minimal container: sudo apt install libdbus-1-3
+
+Start it
+--------
+
+Open your application menu and look for "Claude Usage Widget" (in Accessories
+or Utilities; searching for "claude", "usage" or "limits" finds it). Or run
+this in a terminal:
+
+  claude-usage-widget --gui
+
+What runs where:
 
   claude-usage-widget            in a terminal: the console face
   claude-usage-widget --tui      always the console face
@@ -38,34 +55,99 @@ What runs where
   from the app menu / autostart  the desktop face
 
 Typing the command in a terminal always gives the console face, even on a
-desktop, so a tmux or zellij pane shows the box and not a floating window.
+desktop, so a tmux or zellij pane shows the box and not a floating window:
+
+  tmux split-window -v -l 5 claude-usage-widget
+  zellij run --floating -- claude-usage-widget
 
 Other options: --sign-in (console: paste your session now), --sign-out,
 --help, --version.
 
-Packages for the desktop face
------------------------------
+On Wayland the widget runs through XWayland, because only X11 windows can
+stay on top and keep their position.
 
-  sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0
+Upgrade
+-------
 
-(Ubuntu 22.04 and newer.)
+Unpack the new download and run ./install.sh again from its folder. It asks
+nothing. It replaces the programs and refreshes the menu entry. Your settings,
+your sign-in and your start-at-login choice are kept. If the widget is
+running, quit it from its menu and start it again.
 
-The console face needs only libdbus-1-3, which normal Ubuntu installs already have.
-In a minimal container: sudo apt install libdbus-1-3
+Uninstall
+---------
 
-Start at login
---------------
+  ./install.sh --uninstall
 
-  mkdir -p ~/.config/autostart
-  cp claude-usage-widget.desktop ~/.config/autostart/
+This removes the programs, the menu entry, the icons and the start-at-login
+entry. It keeps your settings and sign-in. To also sign out and delete your
+settings (~/.config/claude-usage-widget):
 
-Remove that file to stop it.
+  ./install.sh --uninstall --purge
 
-In a terminal multiplexer
--------------------------
+Installer options
+-----------------
 
-  tmux split-window -v -l 5 claude-usage-widget
-  zellij run --floating -- claude-usage-widget
+  --menu, --no-menu            add it to the application menu (default: yes)
+  --autostart, --no-autostart  start it when you log in (default: no)
+  --uninstall                  remove the programs, the menu entry and autostart
+  --purge, --keep-settings     with --uninstall: also delete your settings and
+                               saved sign-in, or keep them (default: keep)
+  --help                       show these options
+
+Without these options it asks, when run in a terminal. It refuses to run as
+root.
+
+Install by hand
+---------------
+
+Only if you do not want to use install.sh. Run these from the unpacked folder:
+
+  mkdir -p ~/.local/bin
+  cp claude-usage-widget claude-usage-widget-gui ~/.local/bin/
+
+Then let the program add the menu entry and its icons itself:
+
+  ~/.local/bin/claude-usage-widget --install-menu
+  ~/.local/bin/claude-usage-widget --install-menu --autostart   (and start at login)
+  ~/.local/bin/claude-usage-widget --uninstall-menu             (remove both again)
+
+Or copy the files yourself. Edit the Exec= line in the .desktop file to the
+full path of the program, for example /home/you/.local/bin/claude-usage-widget --gui:
+
+  mkdir -p ~/.local/share/applications
+  cp claude-usage-widget.desktop ~/.local/share/applications/
+  for n in 16 24 32 48 64 128 256; do
+    d=~/.local/share/icons/hicolor/${n}x${n}/apps
+    mkdir -p "$d"
+    cp icons/claude-usage-widget-$n.png "$d/claude-usage-widget.png"
+  done
+  mkdir -p ~/.local/share/icons/hicolor/scalable/apps
+  cp icons/claude-usage-widget.svg ~/.local/share/icons/hicolor/scalable/apps/
+
+To start at login, also copy the .desktop file into ~/.config/autostart/.
+
+Only want the console? Copy just claude-usage-widget; it needs no desktop
+libraries.
+
+Troubleshooting
+---------------
+
+  The widget does not appear, or libraries are missing
+      Install the libraries above. To see the error, run
+      claude-usage-widget-gui in a terminal.
+
+  claude-usage-widget: command not found
+      ~/.local/bin is not on your PATH yet. Log out and back in (Ubuntu adds
+      it at login once the folder exists), or add the folder to your PATH.
+      The menu entry works anyway: it runs the program by its full path.
+
+  Wayland without XWayland
+      The widget cannot stay on top or keep its position. Install or enable
+      XWayland, or log in with an X11 session.
+
+  The menu entry does not show up
+      On some desktops, log out and back in once.
 
 Where your sign-in is stored
 ----------------------------
