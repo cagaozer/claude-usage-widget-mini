@@ -1,6 +1,6 @@
 [package]
 name = "claude_usage_widget_linux_gui"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 description = "Claude usage widget for Linux: the desktop face (floating GTK panel)"
 license = "GPL-3.0-or-later"

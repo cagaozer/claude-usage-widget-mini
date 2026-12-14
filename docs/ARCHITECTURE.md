@@ -30,7 +30,7 @@ scripts/            Windows leak-check script, linux-package.sh (builds the Linu
                     make-icons.sh (renders every platform icon from assets/images/icon.svg),
                     test-install.sh (tests install.sh against the built tarball)
 .github/workflows/  CI: build + test all three apps, publish releases on v* tags
-docs/               screenshot, this file, design specs and plans
+docs/               screenshots (Windows, macOS, Linux), this file, design specs and plans
 ```
 
 Each platform crate compiles to an empty `main` on other OSes, so

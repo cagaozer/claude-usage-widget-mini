@@ -6,6 +6,8 @@ All notable changes to Claude Usage Widget are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
 ### Added
 
 - **A new app icon on every platform.**
@@ -95,5 +97,7 @@ First public release.
 - Organization picker for accounts in more than one organization, sign out, a single
   running copy, and a clean quit.
 
+[Unreleased]: https://github.com/cagaozer/claude-usage-widget-mini/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/cagaozer/claude-usage-widget-mini/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/cagaozer/claude-usage-widget-mini/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/cagaozer/claude-usage-widget-mini/releases/tag/v0.1.0

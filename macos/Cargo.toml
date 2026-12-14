@@ -1,6 +1,6 @@
 [package]
 name = "claude_usage_widget_mac"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 description = "Tiny always-on-top macOS widget showing claude.ai session and weekly usage"
 license = "GPL-3.0-or-later"

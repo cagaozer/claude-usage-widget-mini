@@ -8,9 +8,9 @@ your Claude **5-hour session** limit and **weekly** limit you've used, and how l
 each one resets. It sits in a corner of your screen, refreshes itself every minute, and
 stays out of your way.
 
-| Windows | macOS |
-|---|---|
-| ![Widget on Windows](docs/screenshot.png) | ![Widget on macOS](docs/screenshot-mac.png) |
+| Windows | macOS | Linux |
+|---|---|---|
+| ![Widget on Windows](docs/screenshot.png) | ![Widget on macOS](docs/screenshot-mac.png) | ![Widget on Linux](docs/screenshot-linux.png) |
 
 ## Why this exists
 

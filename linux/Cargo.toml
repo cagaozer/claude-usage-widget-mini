@@ -1,6 +1,6 @@
 [package]
 name = "claude_usage_widget_linux"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 description = "Claude usage widget for Linux: a terminal (console) face and a desktop launcher"
 license = "GPL-3.0-or-later"
