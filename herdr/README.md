@@ -30,8 +30,14 @@ add-on: it doesn't need the desktop widget and doesn't change it.
    herdr-app check ~/.config/herdr-app/mods/claude-space-usage
    ```
 
-3. In Herdr, open the command palette (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>) and
-   run **Duplicate layout**. Herdr switches to the copy, and your original stays as it was.
+   In PowerShell:
+
+   ```powershell
+   herdr-app check "$env:USERPROFILE\.config\herdr-app\mods\claude-space-usage"
+   ```
+
+3. In Herdr, open the command palette (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>, or
+   <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> on macOS) and run **Duplicate layout**. Herdr switches to the copy, and your original stays as it was.
 4. Open the copy in `.config/herdr-app/layouts/` and add this line just before the block
    whose `id` is `sidebar-footer`:
 
@@ -64,6 +70,11 @@ On the selected space's machine, through Herdr:
 claude auth status
 claude -p /usage --safe-mode --no-session-persistence --max-budget-usd 0.01 --output-format stream-json --verbose
 ```
+
+The first runs again after the second, to be sure the login didn't change in between. If
+`claude` isn't on the PATH Herdr uses, the mod looks in the usual install folders, through
+`sh` where there is one. An install only a terminal's startup files know about (nvm, for
+example) may show as "Claude Code not found on this machine".
 
 Claude Code uses its own login to answer. The mod never reads, stores or sends a login or
 token. Account names and numbers are kept in memory only. The usage command reported 0 tokens

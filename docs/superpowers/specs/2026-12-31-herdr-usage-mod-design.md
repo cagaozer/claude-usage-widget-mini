@@ -79,7 +79,7 @@ runs these there with Herdr's `exec(cmd, args, { on: machine })`:
 | Same, without earlier numbers | "Can't reach this machine" |
 | Claude Code not found | "Claude Code not found on this machine" |
 | Not logged in | "Claude isn't logged in here" |
-| Logged in, no plan limits reported | "No usage numbers for this account" |
+| Logged in, no plan limits reported | "No usage numbers available" (also when that machine has no internet) |
 | Report missing or a different shape | "Usage format changed" |
 
 ## Refreshing

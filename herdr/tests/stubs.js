@@ -29,3 +29,4 @@ export const spaces = () => fake.spaces;
 export const window = () => ({ visible: fake.visible });
 export const checking = () => fake.checking;
 export const exec = (...args) => fake.exec(...args);
+export const home = () => "/home/a";

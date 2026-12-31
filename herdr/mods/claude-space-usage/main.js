@@ -2,7 +2,7 @@
 // A sidebar section with the Claude plan usage of the selected space's machine.
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { checking, exec, settings, spaces, theme, window } from "herdr";
+import { checking, exec, home, settings, spaces, theme, window } from "herdr";
 import { Poller } from "./poller.js";
 import { formatRemaining, level } from "./usage.js";
 
@@ -20,7 +20,7 @@ const MESSAGES = {
   unreachable: "Can't reach this machine",
   missing: "Claude Code not found on this machine",
   "signed-out": "Claude isn't logged in here",
-  "no-limits": "No usage numbers for this account",
+  "no-limits": "No usage numbers available",
   format: "Usage format changed",
 };
 
@@ -29,7 +29,7 @@ const selected = () => spaces().find(s => s.active)?.machine;
 
 export default class ClaudeSpaceUsage extends View {
   init(_props, cx) {
-    this.poller = new Poller({ exec, now: () => Date.now() });
+    this.poller = new Poller({ exec, now: () => Date.now(), home: home() });
     this.shown = undefined; // the machine last drawn
     this.width = null;
     cx.timer.every(TICK, cx => {

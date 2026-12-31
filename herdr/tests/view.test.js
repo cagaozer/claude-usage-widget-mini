@@ -80,16 +80,16 @@ test("switching back refreshes only numbers over a minute old", async () => {
   mock.timers.setTime(T0 + 61_000);
   before = calls;
   select("a"); m.render(); await settle();
-  assert.equal(calls, before + 2);
+  assert.equal(calls, before + 3);
 });
 
 test("each state has its text", async () => {
-  const fail = message => { throw new Error(message); };
+  const fail = message => { throw new Error("`herdr.exec`: " + message); };
   const cases = [
     [() => fail("connection lost"), "Can't reach this machine"],
     [() => fail("cannot start claude: No such file"), "Claude Code not found on this machine"],
     [() => signedOut, "Claude isn't logged in here"],
-    [args => isAuth(args) ? auth(B) : report(null), `${B} No usage numbers for this account`],
+    [args => isAuth(args) ? auth(B) : report(null), `${B} No usage numbers available`],
     [args => isAuth(args) ? auth(B) : { code: 0, stdout: "", stderr: "" }, `${B} Usage format changed`],
   ];
   select("b");
@@ -156,7 +156,7 @@ test("a hidden window does not poll", async () => {
   assert.equal(calls, before);
   fake.visible = true;
   m.tick(); await settle();
-  assert.equal(calls, before + 2);
+  assert.equal(calls, before + 3);
 });
 
 test("a tick moves the countdowns without asking again", async () => {
@@ -177,7 +177,7 @@ test("a click refreshes, but not twice at once", async () => {
   const before = calls, click = m.render().handlers.on_click;
   click({}, m.cx); click({}, m.cx);
   await settle();
-  assert.equal(calls, before + 2);
+  assert.equal(calls, before + 3);
 });
 
 test("a check run starts no commands", async () => {
