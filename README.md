@@ -289,6 +289,14 @@ Once the programs are in place, the program can set up the menu entry itself:
   or enable XWayland, or log in with an X11 session.
 - **The menu entry doesn't show up.** On some desktops, log out and back in once.
 
+### Herdr sidebar (optional)
+
+If you use the [Herdr desktop app](https://github.com/herdrdev/herdr-app), an add-on shows the
+same kind of numbers in its sidebar, for the account logged in on the selected space's
+machine. It is separate from the widget: neither needs the other. It asks Claude Code on that
+machine for its usage report, and never reads its credentials. See
+[herdr/README.md](herdr/README.md) to install it.
+
 ### Signing in
 
 | Method | Windows | macOS |

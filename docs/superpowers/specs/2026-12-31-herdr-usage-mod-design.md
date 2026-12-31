@@ -103,6 +103,12 @@ runs these there with Herdr's `exec(cmd, args, { on: machine })`:
     herdr/package.json                     marks the folder as ES modules for the tests
     herdr/tests/                           tests for usage.js and refresh rules, with fakes
 
+## Installing (added after the laptop trial)
+
+`herdr/install.ps1` and `herdr/install.sh` copy the mod, duplicate the layout in use, add the
+section to the copy and switch to it. They never change the owner's own layout, and stop with
+the line to add by hand if the layout has no `sidebar-footer`. The main README links to the mod.
+
 ## Checked so far (2026-12-31)
 
 On this Linux machine with Claude Code 2.1.358:

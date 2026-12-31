@@ -21,37 +21,84 @@ add-on: it doesn't need the desktop widget and doesn't change it.
 
 ## Install
 
-1. Copy the folder `mods/claude-space-usage` into Herdr's mods folder:
-   - Windows: `%USERPROFILE%\.config\herdr-app\mods\`
-   - macOS and Linux: `~/.config/herdr-app/mods/`
-2. Check it. This should print no error:
+1. Install it on the computer where you open the Herdr window. The other machines need
+   nothing.
+2. Download this repository: on its
+   [GitHub page](https://github.com/cagaozer/claude-usage-widget-mini), choose **Code →
+   Download ZIP** and unpack it. Or use git:
 
    ```sh
-   herdr-app check ~/.config/herdr-app/mods/claude-space-usage
+   git clone https://github.com/cagaozer/claude-usage-widget-mini
    ```
 
-   In PowerShell:
+3. Open Herdr, and leave it open.
+4. In a terminal, go into the downloaded folder and run the installer.
+
+   Windows (PowerShell):
 
    ```powershell
-   herdr-app check "$env:USERPROFILE\.config\herdr-app\mods\claude-space-usage"
+   powershell -ExecutionPolicy Bypass -File herdr\install.ps1
    ```
 
-3. In Herdr, open the command palette (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>, or
-   <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> on macOS) and run **Duplicate layout**. Herdr switches to the copy, and your original stays as it was.
-4. Open the copy in `.config/herdr-app/layouts/` and add this line just before the block
-   whose `id` is `sidebar-footer`:
+   macOS and Linux:
+
+   ```sh
+   sh herdr/install.sh
+   ```
+
+The section appears above the sidebar's footer, with numbers after a few seconds.
+
+The installer copies the mod into Herdr's folder and checks it. Then it duplicates the layout
+you are using as `<your layout>-usage`, adds the section to that copy and switches to it. Your
+own layout isn't changed. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd>
+(<kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> on macOS) switches between layouts.
+
+**To update**, download the new version and run the installer again.
+
+### Install by hand
+
+Herdr's folder is `%USERPROFILE%\.config\herdr-app` on Windows and `~/.config/herdr-app` on
+macOS and Linux.
+
+1. Copy the folder `mods/claude-space-usage` into `mods` in Herdr's folder.
+2. In Herdr, open the command palette (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>, or
+   <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> on macOS) and run **Duplicate layout**. The
+   copy is a new file in `layouts` in Herdr's folder, named after your layout: `main` becomes
+   `main-copy.json`.
+3. In that file, find `"sidebar-footer"` and add this line just above the `{` that opens its
+   block. In a layout without one, add it to the sidebar's `children`.
 
    ```json
    { "id": "plan-usage", "type": "block", "size": { "px": 116 }, "min": 60, "content": { "mod": "claude-space-usage" } },
    ```
 
-   Save the file, and Herdr reloads the window. These names are from Herdr's default layout;
-   in another layout, add the line to the sidebar's `children`.
+4. Save, then make sure Herdr shows the copy (use your copy's name):
+
+   ```sh
+   herdr-app do layout.switch --name main-copy
+   ```
 
 ## Remove
 
-Switch back to your original layout, then delete the copied layout file and the
-`claude-space-usage` folder.
+Switch back to your own layout, then delete the copied layout file and
+`mods/claude-space-usage` from Herdr's folder.
+
+## Troubleshooting
+
+- **The section doesn't appear.** Herdr is probably showing another layout. Press
+  <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> until it shows up. `herdr-app status` prints
+  the name of the layout on screen, and any error in a layout file or mod. After an error
+  Herdr keeps the last version that worked, often because of a missing or extra comma.
+- **"a reload stranded script tasks" when checking the mod.** This is harmless, as long as it
+  also says `check passed`.
+- **"Claude Code not found on this machine".** See
+  [What it runs, and privacy](#what-it-runs-and-privacy) for where the mod looks.
+- **"Claude isn't logged in here".** Run `claude` on that machine and log in.
+- **"Can't reach this machine".** Check that Herdr itself is connected to it.
+- **"No usage numbers available".** The account has no plan limits, or that machine has no
+  internet connection.
+- **"Usage format changed".** Update Claude Code there, then check for a newer version of
+  this mod.
 
 ## How it behaves
 
@@ -85,7 +132,8 @@ it. The section then says "Usage format changed". This is not an Anthropic produ
 
 ## Tests
 
-Node 20.6 or newer, nothing to install. From the repository folder:
+Node 20.6 or newer, nothing to install. The Windows installer's tests are skipped unless
+PowerShell 7 (`pwsh`) is on the PATH or `PWSH` holds its path. From the repository folder:
 
 ```sh
 node --test herdr/tests/*.test.js
