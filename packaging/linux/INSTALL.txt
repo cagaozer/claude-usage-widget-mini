@@ -24,6 +24,31 @@ The installer copies both programs into ~/.local/bin. Then it asks:
 Press Enter to accept the answer in capitals. Without a terminal it asks
 nothing and uses those answers.
 
+Other ways to install
+---------------------
+
+With an AI agent: paste this into Claude Code, Codex, Gemini CLI or another
+agent that can run commands on this computer. Read the commands before you
+approve them, and sign in to Claude yourself.
+
+  Install Claude Usage Widget on this computer for me.
+
+  Read https://raw.githubusercontent.com/cagaozer/claude-usage-widget-mini/main/docs/INSTALL.md
+  and follow the "Terminal commands" section for my operating system. Download only from
+  https://github.com/cagaozer/claude-usage-widget-mini/releases/latest
+
+  - First ask me whether it should start when I log in.
+  - Ask me before you use sudo or administrator rights, or change a security setting.
+  - Don't sign in for me, and never ask for or read my password, cookies or session key.
+    I will sign in myself.
+  - At the end, tell me what you installed, where it is, and how to start, update and
+    remove it.
+
+By hand, or only the console: see "Install by hand" below.
+
+Terminal commands, the GitHub CLI, building from source, Windows and macOS:
+https://github.com/cagaozer/claude-usage-widget-mini/blob/main/docs/INSTALL.md
+
 Desktop libraries
 -----------------
 

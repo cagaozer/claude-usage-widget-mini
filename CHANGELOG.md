@@ -6,6 +6,31 @@ All notable changes to Claude Usage Widget are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2027-01-01
+
+The widget itself works as in 0.2.0. This release adds an optional Herdr add-on and better
+install instructions.
+
+### Added
+
+- **Plan usage in the Herdr sidebar (optional).** An add-on for the
+  [Herdr desktop app](https://github.com/herdrdev/herdr-app) shows the session and weekly
+  limits, with the time until each resets, for the Claude account logged in on the selected
+  space's machine. It is separate from the widget, and neither needs the other.
+  - It asks Claude Code on that machine for its usage report and never reads its
+    credentials.
+  - Numbers are kept per machine and never carried over from another login. They turn grey
+    when a machine can't be reached.
+  - It finds Claude Code even when it isn't on the `PATH`.
+  - Installers for Windows (`herdr/install.ps1`) and for macOS and Linux
+    (`herdr/install.sh`) add it to a copy of your layout and leave your own layout alone.
+    See [herdr/README.md](herdr/README.md).
+- **A guide to every way to install the widget**, [docs/INSTALL.md](docs/INSTALL.md): a
+  prompt to paste into an AI agent, downloads, terminal commands, the GitHub CLI, by hand,
+  and from source. The README and the Linux download's `INSTALL.txt` have the prompt too.
+- **Developer docs:** how to cut a release and regenerate the icons and screenshots, in
+  [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ## [0.2.0] - 2026-12-13
 
 ### Added
@@ -97,7 +122,8 @@ First public release.
 - Organization picker for accounts in more than one organization, sign out, a single
   running copy, and a clean quit.
 
-[Unreleased]: https://github.com/cagaozer/claude-usage-widget-mini/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/cagaozer/claude-usage-widget-mini/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/cagaozer/claude-usage-widget-mini/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/cagaozer/claude-usage-widget-mini/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/cagaozer/claude-usage-widget-mini/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/cagaozer/claude-usage-widget-mini/releases/tag/v0.1.0

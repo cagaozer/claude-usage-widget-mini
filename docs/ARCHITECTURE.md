@@ -30,7 +30,8 @@ scripts/            Windows leak-check script, linux-package.sh (builds the Linu
                     make-icons.sh (renders every platform icon from assets/images/icon.svg),
                     test-install.sh (tests install.sh against the built tarball)
 .github/workflows/  CI: build + test all three apps, publish releases on v* tags
-docs/               screenshots (Windows, macOS, Linux), this file, design specs and plans
+docs/               INSTALL.md (every install method), releases/ (release page texts),
+                    screenshots (Windows, macOS, Linux), this file, design specs and plans
 ```
 
 Each platform crate compiles to an empty `main` on other OSes, so
@@ -265,9 +266,12 @@ To cut a release:
    latest release tag, so a stale crate version shows the old number and offers a
    pointless "update".
 2. In `CHANGELOG.md`, turn `[Unreleased]` into `[X.Y.Z] - <date>` above a new empty
-   `[Unreleased]`, and add the compare links at the bottom.
+   `[Unreleased]`, and add the compare links at the bottom. Write the release page's text in
+   `docs/releases/vX.Y.Z.md`, with full URLs, because relative links don't work there.
 3. Push to `main` and wait for CI to pass, then push an annotated tag `vX.Y.Z` on that
    commit. The tag's run builds everything again and the **release** job publishes it.
+4. The job publishes without a description, so add it:
+   `gh release edit vX.Y.Z --notes-file docs/releases/vX.Y.Z.md`.
 
 The icons are generated files: after changing `assets/images/icon.svg`, run
 `scripts/make-icons.sh` (needs `resvg` from `cargo install resvg`, and Python 3 Pillow)

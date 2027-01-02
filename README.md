@@ -89,6 +89,30 @@ Weekly   ███░░░░░░░  31%  4d 5h
 Downloads are on the [Releases](../../releases) page. See [CHANGELOG.md](CHANGELOG.md)
 for what changed in each version.
 
+The steps for each system are below. [docs/INSTALL.md](docs/INSTALL.md) lists **every way to
+install it**: an AI agent, a download, terminal commands, the GitHub CLI, by hand, or from
+source.
+
+### With an AI agent (any system)
+
+Paste this into Claude Code, Codex, Gemini CLI or another agent that can run commands on your
+computer. Read the commands before you approve them, and sign in to Claude yourself.
+
+```text
+Install Claude Usage Widget on this computer for me.
+
+Read https://raw.githubusercontent.com/cagaozer/claude-usage-widget-mini/main/docs/INSTALL.md
+and follow the "Terminal commands" section for my operating system. Download only from
+https://github.com/cagaozer/claude-usage-widget-mini/releases/latest
+
+- First ask me whether it should start when I log in.
+- Ask me before you use sudo or administrator rights, or change a security setting.
+- Don't sign in for me, and never ask for or read my password, cookies or session key.
+  I will sign in myself.
+- At the end, tell me what you installed, where it is, and how to start, update and
+  remove it.
+```
+
 ### Windows (10 or 11, 64-bit)
 
 1. Download `ClaudeUsageWidget.exe`.
@@ -403,7 +427,7 @@ cargo build --release -p claude_usage_widget_win
 ```sh
 cargo test -p usage_core -p claude_usage_widget_mac
 cargo build --release -p claude_usage_widget_mac
-sh macos/scripts/bundle.sh target/release/claude-usage-widget-mac dist 0.1.1
+sh macos/scripts/bundle.sh target/release/claude-usage-widget-mac dist 0.2.1
 # -> dist/ClaudeUsageWidget.app
 ```
 

@@ -1,6 +1,6 @@
 [package]
 name = "usage_core"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Platform-neutral core of Claude Usage Widget: usage parsing, fetching, state and layout"
 license = "GPL-3.0-or-later"
